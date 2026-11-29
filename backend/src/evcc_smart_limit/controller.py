@@ -30,6 +30,9 @@ INTERVAL_SECONDS = 900
 #: or a changed limit, while the prices are read only once per decision.
 LOOK_SECONDS = 60
 
+#: The service's own log, in the data volume (rotated by size).
+LOG_FILE = "evcc-smart-limit.log"
+
 MEMORY_FILE = "memory.json"
 #: Written after every cycle of the running service that reached evcc; the container's health
 #: probe checks its age.

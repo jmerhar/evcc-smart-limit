@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from evcc_smart_limit import backtest
 from evcc_smart_limit.controller import (
     INTERVAL_SECONDS,
+    LOG_FILE,
     LOOK_SECONDS,
     STATUS_FILE,
     Controller,
@@ -129,7 +130,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValidationError as error:
         print(f"invalid settings:\n{error}", file=sys.stderr)
         return 2
-    configure_logging(settings.log_level)
+    # The service keeps its own log in the data volume, so the history survives a container being
+    # recreated; the container log is removed with the container.
+    log_file = settings.data_dir / LOG_FILE if args.command == "run" else None
+    configure_logging(settings.log_level, log_file=log_file)
 
     if args.command == "run":
         problem = data_dir_problem(settings)

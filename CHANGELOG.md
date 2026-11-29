@@ -3,6 +3,13 @@
 Notable changes to evcc-smart-limit. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- `run` keeps its own log, `evcc-smart-limit.log`, in the data volume (rotated at 5 MB, five files),
+  so the history survives a container being recreated. The container log still works as before.
+
 ## 0.4.0 — 2026-11-27
 
 ### Changed

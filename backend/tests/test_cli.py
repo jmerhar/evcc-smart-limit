@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import signal
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ import httpx2
 import pytest
 
 from evcc_smart_limit import cli
+from evcc_smart_limit.controller import LOG_FILE
 from evcc_smart_limit.prices import slot_start
 from evcc_smart_limit.settings import Settings
 
@@ -183,3 +185,25 @@ async def test_run_looks_every_minute(wired: FakeEvcc, monkeypatch: pytest.Monke
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(task, 5)
     assert seen == {"tick": "look", "interval": 60}
+
+
+def test_run_keeps_its_log_in_the_data_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    async def fake_run(settings: Settings) -> None:
+        logging.getLogger("evcc_smart_limit").info("a decision")
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    assert cli.main(["run"]) == 0
+    assert "a decision" in (tmp_path / LOG_FILE).read_text(encoding="utf-8")
+
+
+def test_once_does_not_write_the_service_log(
+    wired: FakeEvcc,
+    tmp_path: Path,
+    capsys,  # noqa: ANN001
+) -> None:
+    assert cli.main(["once"]) == 0
+    assert not (tmp_path / LOG_FILE).exists()
