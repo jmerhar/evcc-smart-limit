@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest something the tool could do that it doesn't do yet.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the situation first; a proposed setting or behaviour is welcome, but optional.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation, and what goes wrong or is missing today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like instead? (optional)
+      description: How the tool should behave, or a setting that would cover it.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives you've considered (optional)
+  - type: input
+    id: tool-version
+    attributes:
+      label: evcc-smart-limit version (optional)
+      placeholder: "0.4.1"
