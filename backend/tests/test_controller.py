@@ -323,3 +323,35 @@ async def test_a_failed_decision_is_retried_at_the_next_look(
         clock[0] = NOW + timedelta(minutes=1)
         await ctl.look()
     assert fake.posts == ["/api/loadpoints/1/smartcostlimit/0.30000"]
+
+
+async def test_look_logs_what_changed_since_the_last_look(
+    fake: FakeEvcc,
+    tmp_path: Path,
+    caplog,  # noqa: ANN001
+) -> None:
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    clock = [NOW]
+    async with fake.client() as client:
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"), 1, Parameters(), tmp_path, clock=lambda: clock[0]
+        )
+        await ctl.look()
+        assert "plugged in" not in caplog.text  # the first look has nothing to compare with
+        fake.loadpoints[0]["connected"] = False
+        clock[0] = NOW + timedelta(minutes=1)
+        await ctl.look()
+        fake.loadpoints[0]["connected"] = True
+        fake.loadpoints[0]["mode"] = "now"
+        fake.loadpoints[0]["charging"] = True
+        clock[0] = NOW + timedelta(minutes=2)
+        await ctl.look()
+        fake.loadpoints[0]["smartCostLimit"] = 0.5
+        clock[0] = NOW + timedelta(minutes=3)
+        await ctl.look()
+    text = caplog.text
+    assert "vehicle unplugged" in text
+    assert "vehicle plugged in" in text
+    assert "mode changed: smart -> now" in text
+    assert "charging started" in text
+    assert "limit changed in evcc" in text

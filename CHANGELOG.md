@@ -3,6 +3,14 @@
 Notable changes to evcc-smart-limit. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `run` logs what changes in evcc between looks: a vehicle plugged in or unplugged, the mode, charging
+  started or stopped, and a limit changed by someone other than this service. The first look after a
+  start logs nothing, and the service's own writes are not repeated as changes.
+
 ## 0.4.1 — 2026-11-29
 
 ### Changed

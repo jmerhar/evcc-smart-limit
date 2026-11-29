@@ -28,6 +28,14 @@ def _number(data: dict, key: str) -> float | None:
     return float(value)
 
 
+def _text(data: dict, key: str) -> str | None:
+    """A text field, or None; anything else is malformed."""
+    value = data.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} is not text")
+    return value
+
+
 def _flag(data: dict, key: str) -> bool | None:
     """A true/false field, or None; anything else is malformed."""
     value = data.get(key)
@@ -63,6 +71,9 @@ def load(path: Path, loadpoint: int) -> Memory:
             last_odometer_km=_number(data, "last_odometer_km"),
             last_session_kwh=_number(data, "last_session_kwh"),
             last_connected=_flag(data, "last_connected"),
+            last_mode=_text(data, "last_mode"),
+            last_charging=_flag(data, "last_charging"),
+            last_seen_limit=_number(data, "last_seen_limit"),
         )
     except FileNotFoundError:
         return Memory()
@@ -83,6 +94,9 @@ def save(path: Path, memory: Memory, loadpoint: int) -> None:
         "last_odometer_km": memory.last_odometer_km,
         "last_session_kwh": memory.last_session_kwh,
         "last_connected": memory.last_connected,
+        "last_mode": memory.last_mode,
+        "last_charging": memory.last_charging,
+        "last_seen_limit": memory.last_seen_limit,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

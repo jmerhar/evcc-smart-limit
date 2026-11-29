@@ -188,3 +188,12 @@ async def test_the_lower_of_evccs_and_the_vehicles_limit(
     async with fake.client() as client:
         lp = await Evcc(client, URL).loadpoint(1)
     assert lp.limit_soc == expected
+
+
+async def test_loadpoint_reads_whether_it_is_charging(fake: FakeEvcc) -> None:
+    fake.loadpoints = [evcc_loadpoint(charging=True)]
+    async with fake.client() as client:
+        assert (await Evcc(client, URL).loadpoint(1)).charging is True
+    fake.loadpoints = [evcc_loadpoint()]
+    async with fake.client() as client:
+        assert (await Evcc(client, URL).loadpoint(1)).charging is False

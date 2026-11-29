@@ -17,6 +17,7 @@ from evcc_smart_limit.decide import (
     new_session,
     observe,
     round_up,
+    transitions,
     urgency,
 )
 from evcc_smart_limit.prices import build_window
@@ -134,7 +135,7 @@ def test_a_manual_change_pauses_until_the_vehicle_is_next_connected() -> None:
     unplugged = decide(loadpoint(connected=False), WINDOW, still.memory, PARAMS, NOW)
     assert unplugged.reason == "vehicle not connected"
     assert unplugged.memory == replace(
-        still.memory, paused=False, last_written=None, last_connected=False
+        still.memory, paused=False, last_written=None, last_connected=False, last_seen_limit=None
     )
 
     plugged = decide(loadpoint(smart_cost_limit=0.5), WINDOW, unplugged.memory, PARAMS, NOW)
@@ -354,3 +355,46 @@ def test_above_the_start_urgency_changes_nothing() -> None:
     urgent = decide(loadpoint(soc=80), WINDOW, Memory(), URGENT, NOW)
     assert urgent.urgency == 0
     assert (urgent.hours, urgent.limit) == (plain.hours, plain.limit)
+
+
+def test_transitions_on_the_first_look_are_silent() -> None:
+    assert transitions(Memory(), loadpoint()) == []
+
+
+def test_plug_in_and_unplug_are_reported() -> None:
+    before = Memory(last_connected=False)
+    assert transitions(before, loadpoint(connected=True)) == ["vehicle plugged in"]
+    assert transitions(Memory(last_connected=True), loadpoint(connected=False)) == [
+        "vehicle unplugged"
+    ]
+
+
+def test_mode_and_charging_changes_are_reported() -> None:
+    before = Memory(last_mode="smart", last_charging=False)
+    lp = loadpoint(mode="now", charging=True)
+    assert transitions(before, lp) == ["mode changed: smart -> now", "charging started"]
+    assert transitions(Memory(last_charging=True), loadpoint(charging=False)) == [
+        "charging stopped"
+    ]
+
+
+def test_a_manual_limit_change_is_reported() -> None:
+    before = Memory(last_seen_limit=0.25, last_written=0.25)
+    assert transitions(before, loadpoint(smart_cost_limit=0.4)) == [
+        "limit changed in evcc: 0.25 -> 0.4"
+    ]
+    removed = transitions(before, loadpoint(smart_cost_limit=None))
+    assert removed == ["limit changed in evcc: 0.25 -> none"]
+
+
+def test_a_limit_this_service_wrote_is_not_reported_as_a_change() -> None:
+    before = Memory(last_seen_limit=0.25, pending=0.3)
+    assert transitions(before, loadpoint(smart_cost_limit=0.3)) == []
+    before = Memory(last_seen_limit=0.25, last_written=0.3)
+    assert transitions(before, loadpoint(smart_cost_limit=0.3)) == []
+
+
+def test_observe_records_mode_charging_and_limit() -> None:
+    lp = loadpoint(mode="now", charging=True, smart_cost_limit=0.2)
+    memory = observe(lp, Memory(), NOW)
+    assert (memory.last_mode, memory.last_charging, memory.last_seen_limit) == ("now", True, 0.2)

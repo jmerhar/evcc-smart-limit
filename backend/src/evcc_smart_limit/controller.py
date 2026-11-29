@@ -18,6 +18,7 @@ from evcc_smart_limit.decide import (
     decide,
     observe,
     same_limit,
+    transitions,
 )
 from evcc_smart_limit.evcc import OPTIMIZER_CONFLICT, Evcc, EvccError
 from evcc_smart_limit.prices import HISTORY_SLOT, Slot, build_window
@@ -132,6 +133,8 @@ class Controller:
         except EvccError as error:
             logger.warning("evcc: %s", error)
             return
+        for message in transitions(before, lp):
+            logger.info("%s", message)
         memory = observe(lp, before, now)
         plugged_in = lp.connected and before.last_connected is False
         written = memory.last_written if memory.last_written is not None else memory.pending

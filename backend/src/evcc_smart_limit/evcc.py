@@ -109,6 +109,7 @@ class Evcc:
                 phases=int(lp.get("phasesActive") or 0),
                 odometer_km=float(odometer) if odometer else None,
                 session_kwh=float(session_wh) / 1000 if session_wh is not None else None,
+                charging=bool(lp.get("charging")),
             )
         except (KeyError, IndexError) as error:
             raise EvccError(f"evcc has no charging point {number}") from error

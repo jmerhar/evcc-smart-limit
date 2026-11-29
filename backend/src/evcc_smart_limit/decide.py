@@ -50,6 +50,8 @@ class Loadpoint:
     phases: int
     odometer_km: float | None = None
     session_kwh: float | None = None
+    #: Whether the charger is delivering energy right now.
+    charging: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,10 @@ class Memory:
     last_session_kwh: float | None = None
     #: Whether the vehicle was connected at the last look at evcc.
     last_connected: bool | None = None
+    #: The charging point's mode, charging state and price limit at the last look (for transitions).
+    last_mode: str | None = None
+    last_charging: bool | None = None
+    last_seen_limit: float | None = None
 
 
 @dataclass(frozen=True)
@@ -219,7 +225,41 @@ def observe(lp: Loadpoint, memory: Memory, now: datetime) -> Memory:
     )
     if lp.soc is not None:
         memory = replace(memory, last_soc=lp.soc, last_soc_at=now)
-    return memory
+    return replace(
+        memory,
+        last_mode=lp.mode,
+        last_charging=lp.charging,
+        last_seen_limit=lp.smart_cost_limit,
+    )
+
+
+def _format_limit(limit: float | None) -> str:
+    return "none" if limit is None else f"{limit:g}"
+
+
+def transitions(before: Memory, lp: Loadpoint) -> list[str]:
+    """What changed since the last look, as log lines.
+
+    Nothing is reported on the first look, when there is no earlier state. A limit that matches what
+    this service wrote is not reported, since its decision line already says so.
+    """
+    messages = []
+    if before.last_connected is not None and before.last_connected != lp.connected:
+        messages.append("vehicle plugged in" if lp.connected else "vehicle unplugged")
+    if before.last_mode is not None and before.last_mode != lp.mode:
+        messages.append(f"mode changed: {before.last_mode} -> {lp.mode}")
+    if before.last_charging is not None and before.last_charging != lp.charging:
+        messages.append("charging started" if lp.charging else "charging stopped")
+    if before.last_seen_limit is not None and not same_limit(
+        before.last_seen_limit, lp.smart_cost_limit
+    ):
+        ours = [v for v in (before.pending, before.last_written) if v is not None]
+        if not any(same_limit(lp.smart_cost_limit, v) for v in ours):
+            messages.append(
+                f"limit changed in evcc: {_format_limit(before.last_seen_limit)} -> "
+                f"{_format_limit(lp.smart_cost_limit)}"
+            )
+    return messages
 
 
 def decide(

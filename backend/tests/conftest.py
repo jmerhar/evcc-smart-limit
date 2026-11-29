@@ -100,6 +100,7 @@ def evcc_loadpoint(**overrides: object) -> dict:
         "phasesActive": 3,
         "vehicleOdometer": 1000.0,
         "chargedEnergy": 0,
+        "charging": False,
     }
     values.update(overrides)
     return values
