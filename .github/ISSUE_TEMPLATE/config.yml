@@ -3,3 +3,6 @@ contact_links:
   - name: Questions about evcc
     url: https://github.com/evcc-io/evcc/discussions/categories/need-help
     about: Setup and usage questions about evcc itself, in evcc's Need help? discussions.
+  - name: Questions about evcc-smart-limit
+    url: https://github.com/evcc-io/evcc/discussions/36706
+    about: Ask or share how it works for you in the announcement thread in evcc's Solutions discussions.
