@@ -12,7 +12,7 @@ from evcc_smart_limit.reminders import (
     Announcement,
     ReminderAction,
     ReminderParameters,
-    cheap_windows,
+    cheap_blocks,
     plan_reminder,
     record_dropped,
     record_sent,
@@ -112,9 +112,9 @@ def test_the_evening_rule_holds_across_the_spring_change() -> None:
 # --- cheap windows ------------------------------------------------------------------------------
 
 
-def test_cheap_windows_group_consecutive_slots_and_skip_the_one_in_progress() -> None:
+def test_cheap_blocks_group_consecutive_slots_and_skip_the_one_in_progress() -> None:
     window = slots(NOW, [0.10, 0.10, 0.50, 0.10])
-    groups = cheap_windows(window, 0.20, NOW + timedelta(minutes=1))
+    groups = cheap_blocks(window, 0.20, NOW + timedelta(minutes=1))
     assert len(groups) == 1
     assert groups[0].start == NOW + 3 * QUARTER
 
@@ -123,7 +123,7 @@ def test_a_window_price_is_the_average_weighted_by_length() -> None:
     quarter_hour = slots(NOW + QUARTER, [0.10])
     three_quarters = slots(NOW + 2 * QUARTER, [0.30, 0.30, 0.30])
     hour = [Slot(NOW + 5 * QUARTER, NOW + 9 * QUARTER, 0.20)]
-    groups = cheap_windows((*quarter_hour, *three_quarters, *hour), 1.0, NOW)
+    groups = cheap_blocks((*quarter_hour, *three_quarters, *hour), 1.0, NOW)
     assert len(groups) == 1
     expected = (0.10 * 0.25 + 0.30 * 0.75 + 0.20 * 1.0) / 2.0
     assert abs(groups[0].price - expected) < 1e-9
@@ -260,7 +260,7 @@ def test_a_window_that_has_begun_is_not_announced() -> None:
         NIGHT + QUARTER,
     )
     assert plan.action is ReminderAction.SKIP
-    assert plan.reason == "no new cheap window ahead"
+    assert plan.reason == "no new cheap block ahead"
 
 
 def test_a_window_starting_exactly_now_is_not_announced() -> None:
@@ -528,7 +528,7 @@ def test_a_block_first_seen_in_quiet_hours_waits_and_lapses_if_it_starts() -> No
         datetime(2026, 11, 16, 6, 0, tzinfo=UTC),
     )
     assert later.action is ReminderAction.SKIP
-    assert later.reason == "no new cheap window ahead"
+    assert later.reason == "no new cheap block ahead"
 
 
 def test_a_block_starting_after_the_quiet_hours_waits_for_their_end() -> None:

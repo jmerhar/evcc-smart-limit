@@ -1,8 +1,8 @@
-"""Plug-in reminders: a message to the owner when a cheap window is coming and the car is unplugged.
+"""Plug-in reminders: a message to the owner when a cheap block is coming and the car is unplugged.
 
 The tool charges the car only while it is plugged in. While it is unplugged, the same decision is
-run as if it were connected, and every window it would charge in is announced, so the owner can
-plug in before the window starts.
+run as if it were connected, and every block it would charge in is announced, so the owner can
+plug in before the block starts.
 
 Pure, like :mod:`evcc_smart_limit.decide`: :func:`plan_reminder` says what to do, and
 :func:`reminder_text` words the message. The controller does the sending.
@@ -17,7 +17,7 @@ from enum import StrEnum
 from evcc_smart_limit.decide import Loadpoint, Memory, Parameters, charge_power_kw, decide
 from evcc_smart_limit.prices import Slot, Window
 
-#: Windows starting before this time of day belong to the night, and are announced in the evening.
+#: Blocks starting before this time of day belong to the night, and are announced in the evening.
 NOON = time(12)
 #: A block starting before this time of day, on the next day, is called "tonight" in the message.
 DAWN = time(6)
@@ -29,10 +29,10 @@ TITLE = "Cheap car charging coming up"
 class ReminderAction(StrEnum):
     """What the controller does with a reminder plan."""
 
-    SEND = "send"  # announce the window now
-    WAIT = "wait"  # the window is known, but its reminder time has not come yet
+    SEND = "send"  # announce the block now
+    WAIT = "wait"  # the block is known, but its reminder time has not come yet
     SKIP = "skip"  # nothing to announce, for the reason
-    DROP = "drop"  # the window is passed over, because the day's reminders are used up
+    DROP = "drop"  # the block is passed over, because the day's reminders are used up
 
 
 @dataclass(frozen=True)
@@ -41,9 +41,9 @@ class ReminderParameters:
 
     #: The smallest energy to the charge limit worth a reminder, as a share of the battery.
     min_charge_percent: float = 5.0
-    #: When the reminder for a window that starts before noon is due, on the evening before.
+    #: When the reminder for a block that starts before noon is due, on the evening before.
     evening: time = time(18)
-    #: How long before a window starting at or after noon its reminder is due.
+    #: How long before a block starting at or after noon its reminder is due.
     lead: timedelta = timedelta(hours=3)
     #: No reminder is due between these times; one that falls inside is due at the end of the quiet.
     quiet_start: time = time(22)
@@ -132,10 +132,10 @@ def _quiet_end_after(local: datetime, params: ReminderParameters) -> datetime:
 
 
 def reminder_due(start: datetime, params: ReminderParameters) -> datetime:
-    """When the reminder for a window starting at ``start`` is due.
+    """When the reminder for a block starting at ``start`` is due.
 
-    A window that starts before noon is announced on the evening before, when the next day's prices
-    are published. Later windows are announced ``lead`` before they start. A time that falls in the
+    A block that starts before noon is announced on the evening before, when the next day's prices
+    are published. Later blocks are announced ``lead`` before they start. A time that falls in the
     quiet hours moves to their end.
     """
     local = start.astimezone(params.zone)
@@ -149,10 +149,10 @@ def reminder_due(start: datetime, params: ReminderParameters) -> datetime:
     return due
 
 
-def cheap_windows(future: tuple[Slot, ...], limit: float, now: datetime) -> list[_Group]:
+def cheap_blocks(future: tuple[Slot, ...], limit: float, now: datetime) -> list[_Group]:
     """The runs of consecutive future slots priced at or below ``limit`` that start after ``now``.
 
-    A slot in progress at ``now`` belongs to a window that has already begun, so it is not
+    A slot in progress at ``now`` belongs to a block that has already begun, so it is not
     returned.
     """
     groups: list[list[Slot]] = []
@@ -211,11 +211,11 @@ def plan_reminder(
 
     new = [
         g
-        for g in cheap_windows(window.future, decision.limit, now)
+        for g in cheap_blocks(window.future, decision.limit, now)
         if g.start not in memory.reminded_starts
     ]
     if not new:
-        return ReminderPlan(ReminderAction.SKIP, "no new cheap window ahead")
+        return ReminderPlan(ReminderAction.SKIP, "no new cheap block ahead")
 
     first = new[0]
     # What the car gets in the cheap hours of the forecast. Hours past the forecast are not counted,
@@ -252,13 +252,13 @@ def plan_reminder(
     )
     if used >= reminder.max_per_day:
         return ReminderPlan(ReminderAction.DROP, "the day's reminders are used up", announcement)
-    return ReminderPlan(ReminderAction.SEND, "window due", announcement)
+    return ReminderPlan(ReminderAction.SEND, "block due", announcement)
 
 
 def _remembered(memory: Memory, start: datetime, now: datetime) -> tuple[datetime, ...]:
-    """The window starts remembered after ``start`` was handled.
+    """The block starts remembered after ``start`` was handled.
 
-    Starts that began more than a day ago are forgotten: no window is considered once it has begun.
+    Starts that began more than a day ago are forgotten: no block is considered once it has begun.
     """
     kept = (s for s in (*memory.reminded_starts, start) if s > now - timedelta(days=1))
     return tuple(sorted(set(kept)))
@@ -267,7 +267,7 @@ def _remembered(memory: Memory, start: datetime, now: datetime) -> tuple[datetim
 def record_sent(
     memory: Memory, start: datetime, now: datetime, reminder: ReminderParameters
 ) -> Memory:
-    """The memory after a reminder for the window starting at ``start`` was sent."""
+    """The memory after a reminder for the block starting at ``start`` was sent."""
     day = _day(now, reminder.zone).isoformat()
     used = memory.reminders_sent if memory.reminders_day == day else 0
     return replace(
@@ -288,7 +288,7 @@ def settle(memory: Memory, connected: bool, now: datetime) -> Memory:
     """The memory with the reminders answered or missed by now.
 
     A plug-in answers every pending reminder and clears the count of missed ones. While the car
-    stays unplugged, a pending reminder whose window has begun is missed.
+    stays unplugged, a pending reminder whose block has begun is missed.
     """
     if connected:
         return replace(memory, pending_reminders=(), missed_reminders=0)
@@ -330,7 +330,7 @@ def reminder_text(
     """The title and body of the reminder for ``announcement``, as read in the zone of the reminder.
 
     In a dry run the message says so, since the tool does not set the limit and the car will not
-    charge in the window because of it.
+    charge in the block because of it.
     """
     zone = reminder.zone
     start = announcement.start.astimezone(zone)

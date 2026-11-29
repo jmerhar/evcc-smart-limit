@@ -46,9 +46,9 @@ class Settings(AppSettings):
     reminders_url_file: str | None = None
     #: The smallest energy to the charge limit worth a reminder, as a percentage of the battery.
     reminders_min_charge_percent: float = Field(5.0, gt=0, lt=100)
-    #: When the reminder for a window that starts before noon is due, on the evening before.
+    #: When the reminder for a block that starts before noon is due, on the evening before.
     reminders_evening_time: time = time(18)
-    #: How long before a window starting at or after noon its reminder is due, in hours.
+    #: How long before a block starting at or after noon its reminder is due, in hours.
     reminders_lead_hours: float = Field(3.0, gt=0)
     #: No reminder is due between these times of day.
     reminders_quiet_start: time = time(22)
@@ -60,7 +60,7 @@ class Settings(AppSettings):
 
     @model_validator(mode="after")
     def _reminder_evening(self) -> Self:
-        """An overnight reminder due in the quiet hours would move past its window's start."""
+        """An overnight reminder due in the quiet hours would move past its block's start."""
         if self.reminders_url is not None and in_quiet(
             self.reminders_evening_time, self.reminders_quiet_start, self.reminders_quiet_end
         ):

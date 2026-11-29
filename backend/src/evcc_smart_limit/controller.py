@@ -250,10 +250,10 @@ class Controller:
         return settled
 
     async def _reminder(self, reading: _Reading, decision: Decision, now: datetime) -> Decision:
-        """Announce the window that is due, if one is, and remember what was announced.
+        """Announce the block that is due, if one is, and remember what was announced.
 
         The memory changes only when the message was accepted, so a failed send is tried again at
-        the next cycle. A window passed over for the day's limit is remembered, so it is not
+        the next cycle. A block passed over for the day's limit is remembered, so it is not
         announced late.
         """
         assert self._reminders is not None and self._notify is not None
