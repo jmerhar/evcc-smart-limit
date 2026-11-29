@@ -9,7 +9,7 @@ description = "Keeps an evcc charging point's smart cost limit at the price of t
 requires-python = ">=3.14"
 license = "MIT"
 dependencies = [
-    "jigkit[heartbeat]==0.21.0",
+    "jigkit[heartbeat,notify]==0.21.0",
     "httpx2>=2.16",
     "pydantic>=2.13",
     "pydantic-settings>=2.15",

@@ -26,6 +26,12 @@ def test_round_trip(tmp_path: Path) -> None:
         last_mode="now",
         last_charging=True,
         last_seen_limit=0.31,
+        last_connected_mode="smart",
+        reminded_starts=(NOW,),
+        reminders_day="2026-11-15",
+        reminders_sent=1,
+        pending_reminders=(NOW,),
+        missed_reminders=2,
     )
     path = tmp_path / "sub" / "memory.json"
     store.save(path, memory, 2)
@@ -75,3 +81,55 @@ def test_paused_must_be_true_not_merely_truthy(tmp_path: Path) -> None:
     path = tmp_path / "m.json"
     path.write_text(json.dumps({"loadpoint": 1, "paused": "yes"}), encoding="utf-8")
     assert store.load(path, 1).paused is False
+
+
+@pytest.mark.parametrize(
+    ("fields", "reset"),
+    [
+        ({"reminders_sent": "Infinity"}, "reminders_sent"),
+        ({"reminders_sent": -1}, "reminders_sent"),
+        ({"reminders_sent": 1.5}, "reminders_sent"),
+        ({"missed_reminders": -2}, "missed_reminders"),
+        ({"reminded_starts": "not a list"}, "reminded_starts"),
+        ({"reminded_starts": ["2026-11-16T01:00:00"]}, "reminded_starts"),
+        ({"pending_reminders": ["2026-11-16T01:00:00"]}, "pending_reminders"),
+        ({"pending_reminders": [7]}, "pending_reminders"),
+        ({"reminders_day": 5}, "reminders_day"),
+        ({"last_connected_mode": 5}, "last_connected_mode"),
+    ],
+)
+def test_a_malformed_reminder_field_is_forgotten_on_its_own(
+    tmp_path: Path,
+    caplog,
+    fields: dict,
+    reset: str,  # noqa: ANN001
+) -> None:
+    path = tmp_path / "memory.json"
+    stored = {
+        "loadpoint": 1,
+        "paused": True,
+        "last_written": 0.25,
+        "reminders_sent": 2,
+        "missed_reminders": 1,
+        "last_connected_mode": "smart",
+        **fields,
+    }
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    memory = store.load(path, 1)
+    # The control fields always survive a malformed reminder field.
+    assert memory.paused is True
+    assert memory.last_written == 0.25
+    # Only the malformed field is forgotten; the others keep their stored values.
+    defaults = {
+        "reminders_sent": 0,
+        "missed_reminders": 0,
+        "reminded_starts": (),
+        "pending_reminders": (),
+    }
+    defaults |= {"reminders_day": None, "last_connected_mode": None}
+    kept = {"reminders_sent": 2, "missed_reminders": 1, "last_connected_mode": "smart"}
+    assert getattr(memory, reset) == defaults[reset]
+    for name, value in kept.items():
+        if name != reset:
+            assert getattr(memory, name) == value
+    assert "malformed" in caplog.text

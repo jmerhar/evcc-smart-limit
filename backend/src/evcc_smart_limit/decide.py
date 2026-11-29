@@ -52,6 +52,8 @@ class Loadpoint:
     session_kwh: float | None = None
     #: Whether the charger is delivering energy right now.
     charging: bool = False
+    #: The tariff's currency, as an ISO 4217 code, from evcc; None when evcc does not report one.
+    currency: str | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,18 @@ class Memory:
     last_mode: str | None = None
     last_charging: bool | None = None
     last_seen_limit: float | None = None
+    #: The charging point's mode while the vehicle was last connected. Evcc reports Off once the
+    #: vehicle is unplugged, so this is what a window reminder assumes the car would be charged in.
+    last_connected_mode: str | None = None
+    #: The starts of the windows announced or passed over, for as long as they are ahead.
+    reminded_starts: tuple[datetime, ...] = ()
+    #: The local day of the reminders sent, and how many were sent on it.
+    reminders_day: str | None = None
+    reminders_sent: int = 0
+    #: The starts of windows reminded and not yet answered by a plug-in.
+    pending_reminders: tuple[datetime, ...] = ()
+    #: Reminders whose window began with the car still unplugged, since it was last plugged in.
+    missed_reminders: int = 0
 
 
 @dataclass(frozen=True)
@@ -230,6 +244,7 @@ def observe(lp: Loadpoint, memory: Memory, now: datetime) -> Memory:
         last_mode=lp.mode,
         last_charging=lp.charging,
         last_seen_limit=lp.smart_cost_limit,
+        last_connected_mode=lp.mode if lp.connected else memory.last_connected_mode,
     )
 
 

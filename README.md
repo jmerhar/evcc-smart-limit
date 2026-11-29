@@ -13,6 +13,9 @@ past week's prices and evcc's forecast, and sets the limit so the car charges on
 hours of that week. You keep using evcc as before; solar charging, plans and the minimum charge
 level work as usual.
 
+Optionally, it also sends a notification when a block of cheap hours is coming while the car is
+unplugged, so you know when to plug in. See [Plug-in reminders](#plug-in-reminders).
+
 **It's for you if** you have a dynamic electricity tariff in evcc, your car reports its charge
 level to evcc, and you don't charge to a schedule: you plug in when it suits you and want the car
 charged cheaply by the time it's needed again.
@@ -134,8 +137,8 @@ All settings are environment variables. Most installations only need the first g
 | Variable | Default | What it does |
 |---|---|---|
 | `EVCC_URL` | `http://evcc:7070` | Where this container reaches evcc (see the table above). |
-| `TZ` | `UTC` | Your time zone, for the log. |
-| `DRY_RUN` | `false` | `true` logs the decisions without changing evcc. |
+| `TZ` | `UTC` | Your time zone, for the log and for reminder times. |
+| `DRY_RUN` | `false` | `true` logs the decisions without changing evcc. Plug-in reminders are still sent, marked as dry run. |
 | `LOADPOINT` | `1` | Which charging point, counted from 1 in the order evcc's main page shows them. |
 
 **Often used**
@@ -147,6 +150,7 @@ All settings are environment variables. Most installations only need the first g
 | `CHARGE_POWER_KW` | from evcc | The car's real charging power. Set it if the car charges slower than evcc expects, e.g. a car that charges on one phase. |
 | `CAPACITY_KWH` | from evcc | The car's usable battery capacity, if evcc doesn't know it. |
 | `HEARTBEAT_URL` | none | A push monitor (e.g. Uptime Kuma or healthchecks.io), called every few minutes while it reaches evcc. Give the monitor 30 minutes before it alerts. Or `HEARTBEAT_URL_FILE`. |
+| `REMINDERS_URL` | none | Where [plug-in reminders](#plug-in-reminders) are sent, as an [Apprise](https://github.com/caronc/apprise/wiki) URL, e.g. `ntfy://ntfy.sh/your-topic`. Reminders are off unless set. Or `REMINDERS_URL_FILE`. |
 
 **Advanced**
 
@@ -156,6 +160,12 @@ All settings are environment variables. Most installations only need the first g
 | `MIN_HOURS` | `1` | The fewest hours it asks for, so a nearly full car still tops up at the very cheapest. |
 | `EVCC_API_KEY` | none | evcc's API key, only for an evcc that requires one. Or `EVCC_API_KEY_FILE`. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail. |
+| `REMINDERS_MIN_CHARGE_PERCENT` | `5` | The smallest energy to the charge limit that is worth a reminder, as a percentage of the battery. |
+| `REMINDERS_EVENING_TIME` | `18:00` | When a reminder for a block that starts before noon is due, on the evening before. |
+| `REMINDERS_LEAD_HOURS` | `3` | How long before a block that starts at or after noon its reminder is due. |
+| `REMINDERS_QUIET_START`, `REMINDERS_QUIET_END` | `22:00`, `07:00` | Times of day when no reminder is due. |
+| `REMINDERS_MAX_PER_DAY` | `2` | Reminders sent per local day. Two fits a daytime block and the night block, which is announced the evening before. |
+| `REMINDERS_AUTO_MUTE_AFTER` | `2` | Reminders stop after this many misses since the car was last plugged in, until it is plugged in again. `0` never stops them. |
 
 ### Urgency
 
@@ -175,13 +185,46 @@ cheapest sixth of the week, at 25% most of it, and at 20% anything. As it charge
 start, it becomes picky again. Choose the start where you'd begin to care, and the floor where the
 car has to charge whatever it costs.
 
+### Plug-in reminders
+
+With `REMINDERS_URL` set, the tool sends a notification while the car is unplugged when a block of
+cheap hours is coming, so you can plug in for it. It needs a notification service that Apprise
+supports, such as ntfy, Telegram or email.
+
+It announces only blocks it would charge in. Times are read in `TZ`:
+
+- a block that starts before noon is announced on the evening before, at `REMINDERS_EVENING_TIME`;
+- a block that starts at or after noon is announced `REMINDERS_LEAD_HOURS` before it starts;
+- no reminder is sent in the quiet hours. A block whose time falls in them is announced at their end,
+  if it hasn't started by then.
+
+Each block is announced once. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local day, and it defaults
+to 2 for a reason: a block starting in the afternoon is announced in the morning, and the night's
+block is announced the evening before. With one reminder a day, the morning reminder would use the day's
+allowance and the night block would never be announced. A block that goes over the cap is not
+announced, and is not announced later either.
+
+A reminder is missed if its block begins while the car is still unplugged.
+After `REMINDERS_AUTO_MUTE_AFTER` misses since the car was last plugged in, reminders stop until it is
+plugged in at your charger. A plug-in at a public charger doesn't count, since evcc can't see it.
+
+If sending fails, the tool tries again at its next check, for as long as the block is still ahead
+and still worth charging in.
+
+The message gives the time to plug in by, the charge level now, the level the car is expected to
+reach in the cheap hours of the forecast, the target, and the average price in your tariff's
+currency. It says "expected", since prices are forecasts. evcc reports Off while the car is
+unplugged, so the reminder assumes the mode the charging point had just before the car was unplugged.
+In a dry run
+the message says that the car will not charge in the block because of this tool.
+
 ## Day to day
 
 - **To take over yourself**, change the price limit in evcc. The tool leaves it alone until you
   remove the limit or unplug the car; then it takes over again within a minute. A charging plan or
   another mode also takes precedence while active.
 - **To stop it setting a limit at all**, switch the charging point to another mode, set
-  `DRY_RUN: "true"`, or stop the container. Removing the limit is not enough: that hands control
+  `DRY_RUN: "true"`, or stop the container. To stop only the reminders, remove `REMINDERS_URL`. Removing the limit is not enough: that hands control
   back, and it sets a new one within a minute.
 - **evcc's minimum charge level** still works: below it evcc charges at full power at any price,
   up to that level, and then hands back to the price limit. As a safety net for when this tool
@@ -211,6 +254,8 @@ car has to charge whatever it costs.
 | `skip: limit changed by hand …; paused …` | You changed the limit. Remove it in evcc (or unplug the car) to hand control back. |
 | `skip: evcc charges by a planner tariff …` | evcc's planner tariff isn't the grid price (e.g. a CO₂ tariff), so a price limit would mean something else. Not supported. |
 | `skip: evcc's optimizer controls this charging point` | evcc's optimizer sets the limit itself. |
+| `reminders muted: N missed …` | Not an error. Reminders stopped after `REMINDERS_AUTO_MUTE_AFTER` missed ones, and resume when the car is plugged in at your charger. |
+| `reminder not sent; trying again at the next check` | The notification service refused the message or can't be reached. Check `REMINDERS_URL` and that the service is up. |
 | `… no forecast slot at or below it` | Not an error: no price in the forecast is low enough yet, so the car waits. If it waits too long after a price rise, turn on urgency. |
 
 To see a single decision without waiting or changing anything:
@@ -246,6 +291,7 @@ Verified in regular use:
 - Frank Energie's dynamic tariff, which publishes 15-minute prices.
 
 The amd64 image runs in that setup. The arm64 image is built but has not been run anywhere yet.
+Plug-in reminders are not yet verified in regular use.
 
 Reports from other setups are welcome: open an issue from the
 [setup report form](https://github.com/jmerhar/evcc-smart-limit/issues/new/choose).
@@ -256,6 +302,8 @@ Reports from other setups are welcome: open an issue from the
   the case where that matters.
 - One charging point per container; heating devices are not supported.
 - It doesn't manage Fast charging: while a charging point is in Fast mode, it steps aside.
+- Plug-in reminders rely on the forecast being right. They don't know whether you will plug in, or
+  whether you can reach the charger.
 
 ## Development
 

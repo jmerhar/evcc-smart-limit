@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -55,6 +57,66 @@ def _time(data: dict, key: str) -> datetime | None:
     return at
 
 
+def _guarded[T](read: Callable[[], T], default: T, key: str) -> T:
+    """What ``read`` gives, or ``default`` when the stored value is malformed.
+
+    Each reminder field is guarded on its own, so one bad entry forgets only itself.
+    """
+    try:
+        return read()
+    except ArithmeticError, AttributeError, TypeError, ValueError:
+        logger.warning("%s is malformed; forgetting it", key, exc_info=True)
+        return default
+
+
+def _reminder_fields(data: dict) -> dict[str, object]:
+    """The reminder fields of the memory, each defaulted on its own when malformed.
+
+    Kept apart from the control fields, so a bad reminder entry never costs a manual limit that the
+    controller has been holding off for.
+    """
+    return {
+        "last_connected_mode": _guarded(
+            lambda: _text(data, "last_connected_mode"), None, "last_connected_mode"
+        ),
+        "reminded_starts": _guarded(lambda: _times(data, "reminded_starts"), (), "reminded_starts"),
+        "pending_reminders": _guarded(
+            lambda: _times(data, "pending_reminders"), (), "pending_reminders"
+        ),
+        "reminders_day": _guarded(lambda: _text(data, "reminders_day"), None, "reminders_day"),
+        "reminders_sent": _guarded(lambda: _count(data, "reminders_sent"), 0, "reminders_sent"),
+        "missed_reminders": _guarded(
+            lambda: _count(data, "missed_reminders"), 0, "missed_reminders"
+        ),
+    }
+
+
+def _times(data: dict, key: str) -> tuple[datetime, ...]:
+    """A list of times with UTC offsets, or an empty tuple when the key is absent."""
+    values = data.get(key) or []
+    if not isinstance(values, list):
+        raise ValueError(f"{key} is not a list")
+    return tuple(_time_value(v, key) for v in values)
+
+
+def _count(data: dict, key: str) -> int:
+    """A whole, non-negative count, or 0 when the key is absent."""
+    count = _number(data, key) or 0.0
+    if not (math.isfinite(count) and count >= 0 and count.is_integer()):
+        raise ValueError(f"{key} is not a count")
+    return int(count)
+
+
+def _time_value(value: object, key: str) -> datetime:
+    """A time with its UTC offset, from a stored string; anything else is malformed."""
+    if not isinstance(value, str):
+        raise ValueError(f"{key} holds something other than a time")
+    at = datetime.fromisoformat(value)
+    if at.tzinfo is None:
+        raise ValueError(f"{key} has no UTC offset")
+    return at
+
+
 def load(path: Path, loadpoint: int) -> Memory:
     """The memory stored at ``path`` for charging point ``loadpoint``, or a fresh one."""
     try:
@@ -74,6 +136,7 @@ def load(path: Path, loadpoint: int) -> Memory:
             last_mode=_text(data, "last_mode"),
             last_charging=_flag(data, "last_charging"),
             last_seen_limit=_number(data, "last_seen_limit"),
+            **_reminder_fields(data),  # type: ignore[arg-type]
         )
     except FileNotFoundError:
         return Memory()
@@ -97,6 +160,12 @@ def save(path: Path, memory: Memory, loadpoint: int) -> None:
         "last_mode": memory.last_mode,
         "last_charging": memory.last_charging,
         "last_seen_limit": memory.last_seen_limit,
+        "last_connected_mode": memory.last_connected_mode,
+        "reminded_starts": [s.isoformat() for s in memory.reminded_starts],
+        "reminders_day": memory.reminders_day,
+        "reminders_sent": memory.reminders_sent,
+        "pending_reminders": [s.isoformat() for s in memory.pending_reminders],
+        "missed_reminders": memory.missed_reminders,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

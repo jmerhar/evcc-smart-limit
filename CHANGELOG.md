@@ -7,6 +7,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Plug-in reminders: with `REMINDERS_URL` set (any Apprise URL, such as ntfy), the service tells you while
+  the car is unplugged that a block of cheap hours is coming and the car would charge in it. The
+  message gives the time to plug in by, the charge level now and the level expected, in percent.
+  Blocks starting before noon are announced on the evening before, others some hours before they
+  start. `REMINDERS_MAX_PER_DAY` limits the reminders sent per day (default 2, so a daytime block and the night's
+  block both get one), and `REMINDERS_AUTO_MUTE_AFTER` stops them
+  after missed reminders until the car is plugged in. See "Plug-in reminders" in the README.
 - `run` logs what changes in evcc between looks: a vehicle plugged in or unplugged, the mode, charging
   started or stopped, and a limit changed by someone other than this service. The first look after a
   start logs nothing, and the service's own writes are not repeated as changes.

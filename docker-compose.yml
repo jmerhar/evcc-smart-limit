@@ -16,6 +16,8 @@ services:
       # Optional: an emptying car accepts higher prices, any price at the floor. See README.md.
       URGENCY_START: ${URGENCY_START:-}
       URGENCY_FLOOR: ${URGENCY_FLOOR:-}
+      # Optional: an Apprise URL for plug-in reminders (ntfy, Telegram, email, …). Blank turns them off.
+      REMINDERS_URL: ${REMINDERS_URL:-}
     volumes:
       # Its memory (the limit it last set, a manual-override pause). A named volume, so it starts
       # out writable by the container's user.
