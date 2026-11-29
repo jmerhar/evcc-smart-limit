@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import time, timedelta
 from typing import Self
 
 from jigkit.settings import AppSettings
 from pydantic import Field, model_validator
 
 from evcc_smart_limit.decide import Parameters
+from evcc_smart_limit.reminders import ReminderParameters, in_quiet
 
 
 class Settings(AppSettings):
@@ -39,6 +41,34 @@ class Settings(AppSettings):
     heartbeat_url: str | None = None
     heartbeat_url_file: str | None = None
 
+    #: An Apprise URL (ntfy, Telegram, email, …) for plug-in reminders. Off unless set.
+    reminders_url: str | None = None
+    reminders_url_file: str | None = None
+    #: The smallest energy to the charge limit worth a reminder, as a percentage of the battery.
+    reminders_min_charge_percent: float = Field(5.0, gt=0, lt=100)
+    #: When the reminder for a window that starts before noon is due, on the evening before.
+    reminders_evening_time: time = time(18)
+    #: How long before a window starting at or after noon its reminder is due, in hours.
+    reminders_lead_hours: float = Field(3.0, gt=0)
+    #: No reminder is due between these times of day.
+    reminders_quiet_start: time = time(22)
+    reminders_quiet_end: time = time(7)
+    #: The most reminders sent on one local day.
+    reminders_max_per_day: int = Field(2, ge=1)
+    #: Missed reminders after which reminders stop until the car is plugged in; 0 never stops them.
+    reminders_auto_mute_after: int = Field(2, ge=0)
+
+    @model_validator(mode="after")
+    def _reminder_evening(self) -> Self:
+        """An overnight reminder due in the quiet hours would move past its window's start."""
+        if self.reminders_url is not None and in_quiet(
+            self.reminders_evening_time, self.reminders_quiet_start, self.reminders_quiet_end
+        ):
+            raise ValueError(
+                "REMINDERS_EVENING_TIME falls in the quiet hours; pick a time outside them"
+            )
+        return self
+
     @model_validator(mode="after")
     def _urgency_levels(self) -> Self:
         """Urgency needs both levels, with the floor below the start."""
@@ -48,6 +78,21 @@ class Settings(AppSettings):
         if start is not None and floor is not None and floor >= start:
             raise ValueError("URGENCY_FLOOR must be below URGENCY_START")
         return self
+
+    def reminder_parameters(self) -> ReminderParameters | None:
+        """The reminder settings, or None when no reminder URL is set."""
+        if self.reminders_url is None:
+            return None
+        return ReminderParameters(
+            min_charge_percent=self.reminders_min_charge_percent,
+            evening=self.reminders_evening_time,
+            lead=timedelta(hours=self.reminders_lead_hours),
+            quiet_start=self.reminders_quiet_start,
+            quiet_end=self.reminders_quiet_end,
+            max_per_day=self.reminders_max_per_day,
+            auto_mute_after=self.reminders_auto_mute_after,
+            zone=self.zone,
+        )
 
     def parameters(self) -> Parameters:
         """The decision parameters these settings describe."""

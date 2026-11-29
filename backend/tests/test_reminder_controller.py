@@ -1,0 +1,284 @@
+"""Plug-in reminders through the controller, against a stand-in evcc and a fake notifier."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from evcc_smart_limit import memory as store
+from evcc_smart_limit.controller import MEMORY_FILE, Controller
+from evcc_smart_limit.decide import Memory, Parameters
+from evcc_smart_limit.evcc import Evcc
+from evcc_smart_limit.reminders import ReminderParameters
+
+from .conftest import NOW, FakeEvcc, evcc_loadpoint, history_rows, rate_rows
+
+ZONE = ZoneInfo("Europe/Amsterdam")
+#: 02:00 local on the night after NOW; its reminder is due at 18:00 local the evening before.
+NIGHT = datetime(2026, 11, 16, 1, 0, tzinfo=UTC)
+DUE = datetime(2026, 11, 15, 17, 0, tzinfo=UTC)
+
+
+class Notifier:
+    """Records what the controller asks to send, and answers with ``accept``."""
+
+    def __init__(self, accept: bool = True) -> None:
+        self.accept = accept
+        self.bodies: list[str] = []
+
+    async def __call__(self, title: str, body: str) -> bool:
+        self.bodies.append(body)
+        return self.accept
+
+
+def night_fake(**loadpoint: object) -> FakeEvcc:
+    """An unplugged car at 80% with a cheap block from 02:00 to 06:00 local in the forecast."""
+    prices = [0.30] * 144
+    for i in range(52, 68):
+        prices[i] = 0.10
+    values: dict[str, object] = {"connected": False, "mode": "off", "vehicleSoc": 80}
+    values.update(loadpoint)
+    return FakeEvcc(
+        loadpoints=[evcc_loadpoint(**values)],
+        vehicles={"db:1": {"title": "Car", "capacity": 100}},
+        history=history_rows(NOW - timedelta(days=1), [0.30] * 96),
+        rates=rate_rows(NOW, prices),
+    )
+
+
+def controller(  # noqa: ANN201
+    fake: FakeEvcc,
+    client,  # noqa: ANN001
+    tmp_path: Path,
+    clock: list[datetime],
+    notifier: Notifier | None,
+):
+    reminders = ReminderParameters(zone=ZONE) if notifier else None
+    return Controller(
+        Evcc(client, "http://evcc.test"),
+        1,
+        Parameters(),
+        tmp_path,
+        clock=lambda: clock[0],
+        reminders=reminders,
+        notify=notifier,
+    )
+
+
+def remember_smart(tmp_path: Path, **fields: object) -> None:
+    """The memory a car last plugged in Smart mode leaves behind."""
+    memory = Memory(last_connected_mode="smart", **fields)  # type: ignore[arg-type]
+    store.save(tmp_path / MEMORY_FILE, memory, 1)
+
+
+async def test_a_due_window_is_announced_once(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [NOW]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        assert notifier.bodies == []
+
+        clock[0] = DUE
+        await ctl.tick()
+        clock[0] = DUE + timedelta(minutes=15)
+        await ctl.tick()
+
+    assert len(notifier.bodies) == 1
+    assert notifier.bodies[0].startswith("Cheap charging hours tonight from 02:00.")
+    saved = store.load(tmp_path / MEMORY_FILE, 1)
+    assert saved.reminded_starts == (NIGHT,)
+    assert saved.reminders_sent == 1
+
+
+async def test_a_failed_send_is_tried_again_at_the_next_cycle(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(accept=False), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == ()
+
+        clock[0] = DUE + timedelta(minutes=15)
+        await ctl.tick()
+    assert len(notifier.bodies) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["window started", "car plugged in", "charged", "prices flat"],
+)
+async def test_a_failed_send_is_not_retried_once_the_window_is_no_longer_relevant(
+    tmp_path: Path, change: str
+) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(accept=False), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        assert len(notifier.bodies) == 1
+
+        clock[0] = DUE + timedelta(minutes=15)
+        if change == "window started":
+            clock[0] = NIGHT + timedelta(minutes=15)
+        elif change == "car plugged in":
+            fake.loadpoints[0].update(connected=True, mode="smart")
+        elif change == "charged":
+            fake.loadpoints[0]["vehicleSoc"] = 99
+        else:
+            fake.rates = rate_rows(NOW, [0.30] * 144)
+        await ctl.tick()
+    assert len(notifier.bodies) == 1
+
+
+async def test_a_dry_run_says_so_in_the_reminder(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"),
+            1,
+            Parameters(dry_run=True),
+            tmp_path,
+            clock=lambda: clock[0],
+            reminders=ReminderParameters(zone=ZONE),
+            notify=notifier,
+        )
+        await ctl.tick()
+    assert len(notifier.bodies) == 1
+    assert notifier.bodies[0].endswith(
+        "Dry run: this tool does not set evcc's limit, so the car will not charge in this block "
+        "because of it."
+    )
+    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == (NIGHT,)
+
+
+async def test_a_window_passed_over_for_the_day_limit_is_remembered(tmp_path: Path) -> None:
+    remember_smart(tmp_path, reminders_day="2026-11-15", reminders_sent=2)
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        await controller(fake, client, tmp_path, clock, notifier).tick()
+
+    assert notifier.bodies == []
+    saved = store.load(tmp_path / MEMORY_FILE, 1)
+    assert saved.reminded_starts == (NIGHT,)
+    assert saved.reminders_sent == 2
+
+
+async def test_a_plugged_in_car_is_not_reminded(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake(connected=True, mode="smart")
+    async with fake.client() as client:
+        await controller(fake, client, tmp_path, clock, notifier).tick()
+    assert notifier.bodies == []
+
+
+async def test_no_reminders_without_a_notifier(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+    clock = [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        decision = await controller(fake, client, tmp_path, clock, None).tick()
+    assert decision is not None
+    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == ()
+
+
+async def test_a_planner_tariff_other_than_the_grid_gets_no_reminder(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    fake.planner = rate_rows(NOW, [0.50] * 144)
+    async with fake.client() as client:
+        decision = await controller(fake, client, tmp_path, clock, notifier).tick()
+    assert decision is not None and "planner tariff" in decision.reason
+    assert notifier.bodies == []
+
+
+async def test_a_notifier_that_raises_does_not_stop_the_cycle(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+
+    async def broken(title: str, body: str) -> bool:
+        raise RuntimeError("the service fell over")
+
+    clock = [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"),
+            1,
+            Parameters(),
+            tmp_path,
+            clock=lambda: clock[0],
+            reminders=ReminderParameters(zone=ZONE),
+            notify=broken,
+        )
+        result = await ctl.tick()
+    assert result is not None
+    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == ()
+
+
+async def test_missed_reminders_mute_the_next_one(tmp_path: Path) -> None:
+    """A reminder the car is never plugged in for lapses; after two, the tool stays quiet."""
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        assert len(notifier.bodies) == 1
+
+        clock[0] = NIGHT + timedelta(minutes=15)
+        await ctl.tick()
+        assert store.load(tmp_path / MEMORY_FILE, 1).missed_reminders == 1
+
+    # A fresh memory with two misses, at a time when a window is due: the mute holds it back.
+    muted_dir = tmp_path / "muted"
+    muted_dir.mkdir()
+    remember_smart(muted_dir, missed_reminders=2)
+    notifier.bodies.clear()
+    fake = night_fake()
+    async with fake.client() as client:
+        clock[0] = DUE
+        await controller(fake, client, muted_dir, clock, notifier).tick()
+    assert notifier.bodies == []
+
+
+async def test_the_auto_mute_is_logged_when_it_starts_and_when_it_lifts(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    notifier, clock = Notifier(), [NIGHT + timedelta(minutes=15)]
+    remember_smart(tmp_path, pending_reminders=(NIGHT,), missed_reminders=1)
+    fake = night_fake()
+    async with fake.client() as client:
+        await controller(fake, client, tmp_path, clock, notifier).tick()
+    assert "reminders muted: 2 missed" in caplog.text
+
+    caplog.clear()
+    fake.loadpoints[0].update(connected=True, mode="smart")
+    async with fake.client() as client:
+        await controller(fake, client, tmp_path, clock, notifier).tick()
+    assert "reminders resumed: the car was plugged in" in caplog.text
+
+
+async def test_a_missed_reminder_is_counted_when_the_planner_tariff_stops_the_decision(
+    tmp_path: Path,
+) -> None:
+    notifier, clock = Notifier(), [NIGHT + timedelta(hours=1)]
+    remember_smart(tmp_path, pending_reminders=(NIGHT,))
+    fake = night_fake()
+    fake.planner = rate_rows(NOW, [0.50] * 144)
+    async with fake.client() as client:
+        decision = await controller(fake, client, tmp_path, clock, notifier).tick()
+    assert decision is not None and "planner tariff" in decision.reason
+    saved = store.load(tmp_path / MEMORY_FILE, 1)
+    assert (saved.pending_reminders, saved.missed_reminders) == ((), 1)

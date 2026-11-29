@@ -6,11 +6,12 @@ import asyncio
 import logging
 import os
 import signal
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
 import httpx2
 import pytest
+from pydantic import ValidationError
 
 from evcc_smart_limit import cli
 from evcc_smart_limit.controller import LOG_FILE
@@ -207,3 +208,131 @@ def test_once_does_not_write_the_service_log(
 ) -> None:
     assert cli.main(["once"]) == 0
     assert not (tmp_path / LOG_FILE).exists()
+
+
+def test_reminders_are_off_without_an_reminder_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REMINDERS_URL", raising=False)
+    assert Settings().reminder_parameters() is None
+    assert cli._reminder_kwargs(Settings()) == {}
+
+
+def test_reminder_settings_reach_the_reminder_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    monkeypatch.setenv("REMINDERS_EVENING_TIME", "19:30")
+    monkeypatch.setenv("REMINDERS_LEAD_HOURS", "2")
+    monkeypatch.setenv("REMINDERS_QUIET_START", "23:00")
+    monkeypatch.setenv("REMINDERS_QUIET_END", "06:30")
+    monkeypatch.setenv("REMINDERS_MIN_CHARGE_PERCENT", "10")
+    monkeypatch.setenv("REMINDERS_MAX_PER_DAY", "2")
+    reminders = Settings().reminder_parameters()
+    assert reminders is not None
+    assert reminders.evening == time(19, 30)
+    assert reminders.lead == timedelta(hours=2)
+    assert (reminders.quiet_start, reminders.quiet_end) == (time(23), time(6, 30))
+    assert (reminders.min_charge_percent, reminders.max_per_day) == (10, 2)
+    assert str(reminders.zone) == "Europe/Amsterdam"
+
+
+def test_the_reminder_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    reminders = Settings().reminder_parameters()
+    assert reminders is not None
+    assert reminders.min_charge_percent == 5
+    assert reminders.evening == time(18)
+    assert reminders.lead == timedelta(hours=3)
+    assert (reminders.quiet_start, reminders.quiet_end) == (time(22), time(7))
+    assert reminders.max_per_day == 2
+
+
+def test_the_reminder_zone_defaults_to_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.delenv("TZ", raising=False)
+    reminders = Settings().reminder_parameters()
+    assert reminders is not None and str(reminders.zone) == "UTC"
+
+
+def test_an_unknown_time_zone_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "Nowhere/Land")
+    with pytest.raises(ValidationError, match="unknown time zone"):
+        Settings()
+
+
+def test_the_reminder_url_may_come_from_a_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    secret = tmp_path / "reminders_url"
+    secret.write_text("ntfy://example.test/from-file\n", encoding="utf-8")
+    monkeypatch.setenv("REMINDERS_URL_FILE", str(secret))
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    assert Settings().reminders_url == "ntfy://example.test/from-file"
+
+
+async def test_reminders_go_to_the_reminder_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple] = []
+
+    async def fake_send(self, urls: list[str], title: str, body: str) -> bool:  # noqa: ANN001
+        sent.append((urls, title, body))
+        return True
+
+    monkeypatch.setattr("jigkit.notify.AppriseSender.send", fake_send)
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    kwargs = cli._reminder_kwargs(Settings())
+    assert await kwargs["notify"]("title", "body") is True  # type: ignore[index]
+    assert sent == [(["ntfy://example.test/topic"], "title", "body")]
+
+
+def test_the_evening_reminder_time_must_be_outside_the_quiet_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    monkeypatch.setenv("REMINDERS_EVENING_TIME", "23:00")
+    with pytest.raises(ValidationError, match="quiet hours"):
+        Settings()
+
+
+def test_the_reminder_threshold_must_be_above_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REMINDERS_MIN_CHARGE_PERCENT", "0")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_reminders_warn_when_tz_is_not_set(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.delenv("TZ", raising=False)
+    cli._reminder_kwargs(Settings())
+    assert "TZ is not set" in caplog.text
+
+
+def test_auto_mute_defaults_to_two_missed_reminders(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    reminders = Settings().reminder_parameters()
+    assert reminders is not None and reminders.auto_mute_after == 2
+
+
+def test_auto_mute_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    monkeypatch.setenv("REMINDERS_AUTO_MUTE_AFTER", "0")
+    reminders = Settings().reminder_parameters()
+    assert reminders is not None and reminders.auto_mute_after == 0
+
+
+def test_auto_mute_cannot_be_negative(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REMINDERS_AUTO_MUTE_AFTER", "-1")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_the_evening_time_check_applies_only_when_reminders_are_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("REMINDERS_URL", raising=False)
+    monkeypatch.setenv("REMINDERS_EVENING_TIME", "23:00")
+    assert Settings().reminders_evening_time == time(23)

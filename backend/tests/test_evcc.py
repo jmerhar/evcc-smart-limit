@@ -197,3 +197,10 @@ async def test_loadpoint_reads_whether_it_is_charging(fake: FakeEvcc) -> None:
     fake.loadpoints = [evcc_loadpoint()]
     async with fake.client() as client:
         assert (await Evcc(client, URL).loadpoint(1)).charging is False
+
+
+async def test_the_currency_comes_from_the_state(fake: FakeEvcc) -> None:
+    async with fake.client() as client:
+        assert (await Evcc(client, "http://evcc.test").loadpoint(1)).currency == "EUR"
+        fake.currency = None
+        assert (await Evcc(client, "http://evcc.test").loadpoint(1)).currency is None

@@ -14,6 +14,7 @@ from collections.abc import Sequence
 import httpx2
 from jigkit.heartbeat import Heartbeat
 from jigkit.logging import configure_logging
+from jigkit.notify import AppriseSender
 from jigkit.scheduler import TickLoop
 from pydantic import ValidationError
 
@@ -59,6 +60,22 @@ def _controller(settings: Settings, client: httpx2.AsyncClient, **kwargs: object
     return Controller(evcc, settings.loadpoint, settings.parameters(), settings.data_dir, **kwargs)
 
 
+def _reminder_kwargs(settings: Settings) -> dict[str, object]:
+    """The reminder settings and the notifier for the controller, empty when no URL is set."""
+    reminders = settings.reminder_parameters()
+    if reminders is None or settings.reminders_url is None:
+        return {}
+    if os.environ.get("TZ") is None:
+        logger.warning("TZ is not set, so reminder times are in UTC; set TZ to your time zone")
+    sender = AppriseSender()
+    url = settings.reminders_url
+
+    async def notify(title: str, body: str) -> bool:
+        return await sender.send([url], title, body)
+
+    return {"reminders": reminders, "notify": notify}
+
+
 async def run(settings: Settings) -> None:
     """Look every LOOK_SECONDS and decide every INTERVAL_SECONDS until SIGTERM or SIGINT."""
     stop = asyncio.Event()
@@ -79,6 +96,7 @@ async def run(settings: Settings) -> None:
             client,
             on_success=heartbeat.beat if heartbeat else lambda: None,
             record_status=True,
+            **_reminder_kwargs(settings),
         )
         ticker = TickLoop(controller.look, LOOK_SECONDS, name="controller")
         logger.info(

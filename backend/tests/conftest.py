@@ -50,6 +50,8 @@ class FakeEvcc:
     rates: list[dict] = field(default_factory=list)
     #: The planner forecast; None serves the grid forecast, as evcc does for a price tariff.
     planner: list[dict] | None = None
+    #: evcc's tariff currency, as the state reports it; None leaves the field out.
+    currency: str | None = "EUR"
     fail: dict[str, int] = field(default_factory=dict)  # path prefix -> status code
     posts: list[str] = field(default_factory=list)
     requests: list[httpx2.Request] = field(default_factory=list)
@@ -62,7 +64,9 @@ class FakeEvcc:
             if path.startswith(prefix):
                 return httpx2.Response(status, text="failed")
         if path == "/api/state":
-            body: object = {"loadpoints": self.loadpoints, "vehicles": self.vehicles}
+            body: dict = {"loadpoints": self.loadpoints, "vehicles": self.vehicles}
+            if self.currency is not None:
+                body["currency"] = self.currency
         elif path == "/api/history/tariffs":
             since = datetime.fromisoformat(request.url.params["from"])
             body = [r for r in self.history if datetime.fromisoformat(r["start"]) >= since]
