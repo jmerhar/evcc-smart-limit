@@ -37,7 +37,7 @@ build: ## Build the image without starting anything
 test: ## Run the suite (ARGS pass through to pytest)
 	bin/test-backend.sh $(ARGS)
 
-simulate: ## Run plug-in reminders over the whole real price history (a few minutes)
+simulate: ## Run the service over the whole real price history (several minutes)
 	REAL_PRICES_FULL=1 bin/test-backend.sh tests/test_real_prices.py
 
 coverage: ## Run the suite with coverage and print the summary

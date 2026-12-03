@@ -1,4 +1,4 @@
-"""Plug-in reminders over stretches of Frank Energie's real prices.
+"""The controller over stretches of Frank Energie's real prices.
 
 Each case is a few weeks of real tariff history, chosen for its shape. ``REAL_PRICES_FULL=1``
 (``make simulate``) also runs the whole history, which takes a few minutes.
@@ -16,8 +16,9 @@ import pytest
 
 from evcc_smart_limit import memory as store
 from evcc_smart_limit.controller import MEMORY_FILE
+from evcc_smart_limit.prices import Slot, build_window, slot_start
 
-from .real_prices import REMINDERS, prices, simulate
+from .real_prices import QUARTER, REMINDERS, Owner, prices, simulate
 
 ZONE = ZoneInfo("Europe/Amsterdam")
 
@@ -57,9 +58,56 @@ async def test_an_owner_who_plugs_in_only_when_reminded(name: str, tmp_path: Pat
     assert result.price_paid < result.average_price
 
 
+@pytest.mark.parametrize("name", STRETCHES)
+async def test_a_car_left_plugged_in_charges_cheaply_and_stays_above_the_floor(
+    name: str, tmp_path: Path
+) -> None:
+    start, end = STRETCHES[name]
+    result = await simulate(day(start), day(end), tmp_path, owner=Owner.ALWAYS)
+    assert result.violations == []
+    assert result.price_paid < 0.9 * result.average_price
+    assert result.lowest_soc >= 15
+    # The limit follows the charge level and the prices without being rewritten every check.
+    assert result.limit_writes / result.days < 6
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        "2025-10-01T13:20:00+02:00",  # a week of history that changes from hourly to quarter-hour
+        "2025-10-26T14:05:00+01:00",  # the day the clocks went back
+        "2026-03-29T14:10:00+02:00",  # the day the clocks went forward
+        "2026-03-30T08:07:00+02:00",  # before the day's prices, with a short day in the history
+    ],
+)  # Each between two quarter hours, as most checks are, so the current slot is in the history.
+def test_the_price_window_has_no_gaps_or_overlaps(moment: str) -> None:
+    now = datetime.fromisoformat(moment).astimezone(UTC)
+    times, values = prices()
+    history = [
+        Slot(t, t + QUARTER, v)
+        for t, v in zip(times, values, strict=True)
+        if now - timedelta(days=7, minutes=15) <= t < now
+    ]
+    local = now.astimezone(ZONE)
+    midnight = datetime.combine(local.date() + timedelta(days=1), time(0), ZONE)
+    horizon = (midnight + timedelta(days=1) if local.time() >= time(13) else midnight).astimezone(
+        UTC
+    )
+    forecast = [
+        Slot(t, t + QUARTER, v)
+        for t, v in zip(times, values, strict=True)
+        if slot_start(now) <= t < horizon
+    ]
+    window = build_window(history, forecast, now, 7)
+    slots = window.slots
+    assert all(a.end == b.start for a, b in zip(slots, slots[1:], strict=False))
+    assert slots[0].start == slot_start(now) - timedelta(days=7)
+    assert slots[-1].end == horizon
+
+
 async def test_an_owner_who_never_plugs_in_is_muted_after_two_misses(tmp_path: Path) -> None:
     start, end = STRETCHES["winter peaks, hourly prices"]
-    result = await simulate(day(start), day(end), tmp_path, follow=False)
+    result = await simulate(day(start), day(end), tmp_path, owner=Owner.NEVER)
     assert result.violations == []
     assert len(result.reminders) == REMINDERS.auto_mute_after
     assert store.load(tmp_path / MEMORY_FILE, 1).missed_reminders == REMINDERS.auto_mute_after
@@ -70,7 +118,7 @@ async def test_a_car_left_to_drain_is_told_to_plug_in_now_once_a_day(tmp_path: P
     # passes and the cheap hours are always under way.
     start, end = STRETCHES["winter peaks, hourly prices"]
     unmuted = replace(REMINDERS, auto_mute_after=0)
-    result = await simulate(day(start), day(end), tmp_path, follow=False, reminders=unmuted)
+    result = await simulate(day(start), day(end), tmp_path, owner=Owner.NEVER, reminders=unmuted)
     assert result.violations == []
     now = [at for at, body in result.reminders if "have started" in body]
     assert len(now) >= 5
@@ -79,8 +127,9 @@ async def test_a_car_left_to_drain_is_told_to_plug_in_now_once_a_day(tmp_path: P
 
 
 @pytest.mark.skipif(not os.environ.get("REAL_PRICES_FULL"), reason="set REAL_PRICES_FULL=1")
-async def test_the_whole_price_history(tmp_path: Path) -> None:
-    result = await simulate(day("2023-06-06"), day("2026-12-03"), tmp_path)
+@pytest.mark.parametrize("owner", [Owner.REMINDED, Owner.ALWAYS])
+async def test_the_whole_price_history(owner: Owner, tmp_path: Path) -> None:
+    result = await simulate(day("2023-06-06"), day("2026-12-03"), tmp_path, owner=owner)
     assert result.violations == []
     assert result.lowest_soc >= 10
     assert result.price_paid < result.average_price
