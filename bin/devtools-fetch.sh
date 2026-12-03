@@ -30,6 +30,7 @@
 #   DEVTOOLS_FETCH_RETRIES   retries per file after a failed attempt (default 2)
 #   DEVTOOLS_FETCH_TIMEOUT   seconds one attempt may take (default 60)
 #   DEVTOOLS_BOOTSTRAP_PYTHON the version uv fetches to read devtools.toml, when no python3 can (default 3.14)
+#   UV                       the uv command that fetches it (default: uv)
 #   CURL                     the curl command (default: curl)
 set -euo pipefail
 
@@ -53,13 +54,14 @@ die() {
 # the Python uv manages, so a machine with no Python installed can still fetch. The version is
 # DEVTOOLS_BOOTSTRAP_PYTHON.
 : "${DEVTOOLS_BOOTSTRAP_PYTHON:=3.14}"
+: "${UV:=uv}"
 # Prints the command, or fails when neither is available.
 config_python() {
   # -I here too: a module of the same name in the repository must not decide which Python is used.
   if python3 -I -c 'import tomllib' >/dev/null 2>&1; then
     echo python3
-  elif command -v uv >/dev/null 2>&1; then
-    echo "uv run --no-project --managed-python --python $DEVTOOLS_BOOTSTRAP_PYTHON -- python3"
+  elif command -v "$UV" >/dev/null 2>&1; then
+    echo "$UV run --no-project --managed-python --python $DEVTOOLS_BOOTSTRAP_PYTHON -- python3"
   else
     return 1
   fi
