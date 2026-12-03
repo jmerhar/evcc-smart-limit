@@ -228,3 +228,20 @@ async def test_main_reports_an_unreadable_csv(tmp_path: Path, capsys, content: s
     settings = Settings(capacity_kwh=10, charge_power_kw=10)
     assert await backtest.main(settings, a) == 2
     assert f"cannot read {a.soc}" in capsys.readouterr().err
+
+
+def test_an_urgent_charge_in_the_replay_ends_its_wait_after_the_lookahead() -> None:
+    # Prices fall all the way, so cheaper hours always lie ahead. The replay carries the memory, so
+    # the lookahead counts from the plug-in and the car is charged to the floor within it.
+    falling = slots(NOW - timedelta(days=1), [0.60 - i * 0.001 for i in range(96 * 4)])
+    params = Parameters(window_days=1, min_hours=0, urgency_start=50, urgency_floor=20)
+    controller, _ = simulate(
+        falling,
+        [Reading(NOW, 5.0)],
+        NOW,
+        NOW + timedelta(hours=13),
+        params,
+        capacity_kwh=100,
+        power_kw=11,
+    )
+    assert controller.end_soc >= 20

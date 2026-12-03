@@ -5,6 +5,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Changed
+
+- An urgent charge waits for the cheapest coming hours: below `URGENCY_START`, for the first
+  `URGENCY_LOOKAHEAD_HOURS` (default 12) after the plug-in, the tool works out how far the cheapest
+  forecast hours in that time can take the car while their price stays acceptable for the level
+  reached, at least to `URGENCY_FLOOR`, and charges in those. A plug-in that answers a plug-in
+  reminder charges within the block it announced. A car below the floor no longer charges at once
+  at any price, unless those hours have passed, there is no forecast for them, or the plug-in wasn't
+  seen.
+
 ### Added
 
 - Plug-in reminders: with `REMINDERS_URL` set (any Apprise URL, such as ntfy), the service tells you

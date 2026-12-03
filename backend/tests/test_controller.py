@@ -355,3 +355,21 @@ async def test_look_logs_what_changed_since_the_last_look(
     assert "mode changed: smart -> now" in text
     assert "charging started" in text
     assert "limit changed in evcc" in text
+
+
+def test_describe_an_urgent_charge_aimed_at_a_target() -> None:
+    decision = Decision(
+        Action.WRITE,
+        "new limit",
+        Memory(),
+        limit=0.2,
+        soc=5.0,
+        energy_kwh=95.0,
+        hours=4.0,
+        urgency=1.0,
+        window_hours=12.0,
+        target_soc=44.5,
+        target_by=NOW + timedelta(hours=12),
+    )
+    by = (NOW + timedelta(hours=12)).astimezone().isoformat(timespec="minutes")
+    assert f"cheapest 4.0 h before {by} to reach 44.5%, urgency 100%" in describe(decision)

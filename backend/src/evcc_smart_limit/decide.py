@@ -75,6 +75,8 @@ class Parameters:
     #: whole window, which they reach at ``urgency_floor``.
     urgency_start: float | None = None
     urgency_floor: float | None = None
+    #: With urgency on, how far ahead the cheapest hours for an urgent charge are looked for.
+    urgency_lookahead: timedelta = timedelta(hours=12)
     dry_run: bool = False
 
 
@@ -98,6 +100,12 @@ class Memory:
     last_session_kwh: float | None = None
     #: Whether the vehicle was connected at the last look at evcc.
     last_connected: bool | None = None
+    #: When the vehicle was seen being plugged in; None while it is unplugged, or when it was
+    #: already connected when the controller started.
+    plugged_in_at: datetime | None = None
+    #: For a plug-in that answered a reminder still waiting for one, the end of the block it
+    #: announced: the urgency lookahead ends there at the latest.
+    answered_until: datetime | None = None
     #: The charging point's mode, charging state and price limit at the last look (for transitions).
     last_mode: str | None = None
     last_charging: bool | None = None
@@ -130,6 +138,14 @@ class Decision:
     urgency: float = 0.0
     window_hours: float | None = None
     next_slot: Slot | None = None
+    #: For an urgent charge, the charge level it is aimed at in the cheapest coming hours, and the
+    #: time those hours must come before.
+    target_soc: float | None = None
+    target_by: datetime | None = None
+
+
+#: The step, in percent of the battery, by which :func:`urgent_target` searches charge levels.
+TARGET_STEP = 0.5
 
 
 def charge_power_kw(lp: Loadpoint, params: Parameters) -> float:
@@ -169,6 +185,66 @@ def hours_wanted(needed: float, soc: float, params: Parameters, window_hours: fl
     """
     base = min(max(params.min_hours, needed * params.factor), window_hours)
     return base + (window_hours - base) * urgency(soc, params) ** 3
+
+
+def limit_at(
+    level: float, lp: Loadpoint, window: Window, params: Parameters, capacity: float
+) -> float:
+    """The limit for a car at charge level ``level``: the price of its cheapest hours in the window.
+
+    The charging time to the charge limit, through :func:`hours_wanted`, so urgency applies.
+    """
+    energy = max(0.0, lp.limit_soc - level) / 100 * capacity
+    needed = energy / (charge_power_kw(lp, params) * params.efficiency)
+    price = cheapest_hours_price(window.slots, hours_wanted(needed, level, params, window.hours))
+    assert price is not None  # the caller checks that the window has slots
+    return price
+
+
+def urgent_target(
+    soc: float,
+    lp: Loadpoint,
+    window: Window,
+    params: Parameters,
+    capacity: float,
+    since: datetime,
+    until: datetime | None = None,
+) -> tuple[float, float, float] | None:
+    """For a car in the urgency band, the charge level to reach in the cheapest coming hours.
+
+    Urgency lets an emptier car accept dearer prices, so charging from ``soc`` up to some level is
+    worth it at prices that would not be worth it above that level. The target is the highest level
+    the cheapest forecast hours within ``urgency_lookahead`` of ``since`` can reach while their
+    price stays within :func:`limit_at` that level; below the floor that limit admits any price,
+    so the target is at least the floor when the hours allow. ``since`` is the plug-in, not now, so
+    a car plugged in for the night is not kept waiting for the next day's cheap hours, when it may
+    have been driven off; ``until``, when given, ends the lookahead earlier. Returns (target, the
+    price that admits those hours, the hours), or None outside the band or without forecast hours
+    left before the lookahead ends.
+    """
+    start, floor = params.urgency_start, params.urgency_floor
+    if start is None or floor is None:
+        return None
+    horizon = since + params.urgency_lookahead
+    if until is not None:
+        horizon = min(horizon, until)
+    ahead = tuple(slot for slot in window.future if slot.start < horizon)
+    available = sum(slot.hours for slot in ahead)
+    rate = charge_power_kw(lp, params) * params.efficiency
+    top = min(lp.limit_soc, start)
+    best: tuple[float, float, float] | None = None
+    level = soc
+    while level < top:
+        level = min(level + TARGET_STEP, top)
+        hours = (level - soc) / 100 * capacity / rate
+        if hours > available + 1e-9:
+            break
+        price = cheapest_hours_price(ahead, hours)
+        assert price is not None  # there are hours ahead
+        if price > limit_at(level, lp, window, params, capacity):
+            break
+        best = (level, price, hours)
+    return best
 
 
 def same_limit(a: float | None, b: float | None) -> bool:
@@ -220,7 +296,21 @@ def _session_ended(memory: Memory) -> Memory:
         paused=False,
         last_soc=None,
         last_soc_at=None,
+        plugged_in_at=None,
+        answered_until=None,
     )
+
+
+def _answered_until(memory: Memory, now: datetime) -> datetime | None:
+    """For a plug-in at ``now`` answering a reminder still waiting for one, its block's end.
+
+    The reminder is still waiting while its deadline is ahead; its block is the remembered span
+    that ends last.
+    """
+    if not any(deadline >= now for deadline in memory.pending_reminders):
+        return None
+    ends = [end for _, end in memory.reminded_blocks if end > now]
+    return max(ends) if ends else None
 
 
 def observe(lp: Loadpoint, memory: Memory, now: datetime) -> Memory:
@@ -231,8 +321,17 @@ def observe(lp: Loadpoint, memory: Memory, now: datetime) -> Memory:
     same state changes nothing the second time, so the controller can look often and decide less
     often.
     """
-    if not lp.connected or new_session(lp, memory):
+    renewed = lp.connected and new_session(lp, memory)
+    if not lp.connected or renewed:
         memory = _session_ended(memory)
+    # Only a plug-in seen happening starts the urgency lookahead. A vehicle found connected at
+    # start, or with the memory lost, may have been waiting for longer already.
+    if (
+        lp.connected
+        and memory.plugged_in_at is None
+        and (renewed or memory.last_connected is False)
+    ):
+        memory = replace(memory, plugged_in_at=now, answered_until=_answered_until(memory, now))
     memory = replace(
         memory,
         last_odometer_km=lp.odometer_km if lp.odometer_km is not None else memory.last_odometer_km,
@@ -288,6 +387,10 @@ def decide(
     needs to charge to its limit (times ``factor``, at least ``min_hours``). With the window a week
     of history plus the forecast, a coming slot passes when it is among the week's cheapest N
     hours, so a vehicle that needs N hours gets about that many over a week of similar prices.
+
+    Below ``urgency_start``, for ``urgency_lookahead`` after a plug-in (and no longer than the
+    block of a reminder it answered), the limit instead admits the cheapest coming hours that
+    reach :func:`urgent_target`.
     """
     memory = observe(lp, memory, now)
 
@@ -342,10 +445,25 @@ def decide(
         return skip("no prices in the window")
 
     energy = max(0.0, lp.limit_soc - soc) / 100 * capacity
-    needed = energy / (charge_power_kw(lp, params) * params.efficiency)
-    hours = hours_wanted(needed, soc, params, window.hours)
-    price = cheapest_hours_price(window.slots, hours)
-    assert price is not None  # the window has slots
+    since, until = memory.plugged_in_at, memory.answered_until
+    target = (
+        None if since is None else urgent_target(soc, lp, window, params, capacity, since, until)
+    )
+    if target is not None and since is not None:
+        # An urgent charge waits for the cheapest coming hours that reach the target.
+        target_soc, price, hours = target
+        target_by = since + params.urgency_lookahead
+        if until is not None:
+            target_by = min(target_by, until)
+        window_hours = params.urgency_lookahead.total_seconds() / 3600
+    else:
+        target_soc = target_by = None
+        needed = energy / (charge_power_kw(lp, params) * params.efficiency)
+        hours = hours_wanted(needed, soc, params, window.hours)
+        found = cheapest_hours_price(window.slots, hours)
+        assert found is not None  # the window has slots
+        price = found
+        window_hours = window.hours
     limit = round_up(price)
 
     common = {
@@ -354,8 +472,10 @@ def decide(
         "energy_kwh": energy,
         "hours": hours,
         "urgency": urgency(soc, params),
-        "window_hours": window.hours,
+        "window_hours": window_hours,
         "next_slot": next_slot_at_or_below(window.future, limit),
+        "target_soc": target_soc,
+        "target_by": target_by,
     }
     current = lp.smart_cost_limit
     if current is not None and _close_enough(limit, current, params.min_change_ratio):

@@ -158,6 +158,7 @@ All settings are environment variables. Most installations only need the first g
 |---|---|---|
 | `WINDOW_DAYS` | `7` | Days of past prices it compares with. Longer is pickier and slower to follow a price trend. |
 | `MIN_HOURS` | `1` | The fewest hours it asks for, so a nearly full car still tops up at the very cheapest. |
+| `URGENCY_LOOKAHEAD_HOURS` | `12` | With urgency on, how long after the plug-in an urgent charge looks for its cheapest hours. Shorter charges sooner; longer can wait for cheaper hours further off. |
 | `EVCC_API_KEY` | none | evcc's API key, only for an evcc that requires one. Or `EVCC_API_KEY_FILE`. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail. |
 | `REMINDERS_MIN_CHARGE_PERCENT` | `5` | The smallest energy to the charge limit that is worth a reminder, as a percentage of the battery. |
@@ -177,13 +178,28 @@ Urgency fixes that with two charge levels:
 
 - **`URGENCY_START`**, e.g. `50`: above it nothing changes. Below it, the tool becomes less picky,
   a little at first and more as the car empties.
-- **`URGENCY_FLOOR`**, e.g. `20`: at this level it accepts any price, so the car charges straight
-  away.
+- **`URGENCY_FLOOR`**, e.g. `20`: below this level the car is charged back up to it whatever the
+  price, in the cheapest hours it can find overnight (below).
 
 With 50 and 20, a car at 45% still waits for the week's cheap hours, at 35% it takes about the
-cheapest sixth of the week, at 25% most of it, and at 20% anything. As it charges back above the
+cheapest sixth of the week, at 25% most of it, and below 20% anything. As it charges back above the
 start, it becomes picky again. Choose the start where you'd begin to care, and the floor where the
 car has to charge whatever it costs.
+
+Within that band the car doesn't take the first price it would accept. For the first
+`URGENCY_LOOKAHEAD_HOURS` (12) after you plug in, the tool works out how far the cheapest forecast
+hours in that time can take the car while their price stays acceptable for the level it reaches:
+always at least the floor, and further when the cheap hours allow. It then waits for those hours. A
+car plugged in at 2% in the evening charges in the cheapest hours of the night, and stops where the
+next hours would cost more than its limit at that level.
+
+- The 12 hours count from the plug-in, so the car is never kept waiting for the next day's cheap
+  hours, when you may have driven off. A plug-in that answers a [reminder](#plug-in-reminders)
+  still waiting for one charges within the block the reminder announced, so in the hours it named.
+- After the 12 hours, with no forecast for them, or when the tool didn't see the plug-in (it started
+  with the car already connected), a car below the floor charges straight away.
+- "By the morning" assumes the car charges at the power the tool expects; set `CHARGE_POWER_KW` if
+  it charges slower. If you need the car sooner, switch to Fast.
 
 ### Plug-in reminders
 

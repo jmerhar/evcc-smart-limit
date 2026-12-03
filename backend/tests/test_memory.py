@@ -24,6 +24,8 @@ def test_round_trip(tmp_path: Path) -> None:
         last_odometer_km=1200.5,
         last_session_kwh=3.2,
         last_connected=False,
+        plugged_in_at=NOW,
+        answered_until=NOW,
         last_mode="now",
         last_charging=True,
         last_seen_limit=0.31,

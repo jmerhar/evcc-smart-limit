@@ -259,8 +259,9 @@ def plan_reminder(
 
     assumed = replace(lp, connected=True, mode="smart", charging=False)
     # A fresh memory keeps a pause, a pending write or a charge level of the connection that has
-    # ended from deciding for the next one.
-    decision = decide(assumed, window, Memory(), params, now)
+    # ended from deciding for the next one. It is plugged in now, so the urgency lookahead counts
+    # from now.
+    decision = decide(assumed, window, Memory(plugged_in_at=now, last_connected=True), params, now)
     if decision.limit is None or decision.soc is None or decision.energy_kwh is None:
         return ReminderPlan(ReminderAction.SKIP, decision.reason)
 
@@ -296,7 +297,10 @@ def plan_reminder(
         end=first.end,
         price=ahead.price,
         soc=decision.soc,
-        expected_soc=min(lp.limit_soc, decision.soc + cheap_kwh / capacity * 100),
+        # An urgent charge aims at its target in the coming hours rather than the charge limit.
+        expected_soc=decision.target_soc
+        if decision.target_soc is not None
+        else min(lp.limit_soc, decision.soc + cheap_kwh / capacity * 100),
         target=lp.limit_soc,
         currency=lp.currency,
     )

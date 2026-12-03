@@ -355,3 +355,9 @@ def test_a_reminder_url_apprise_can_use_is_not_reported(
     cli._reminder_kwargs(Settings())
     assert "REMINDERS_URL" not in caplog.text
     assert "reminder times are in UTC" not in caplog.text
+
+
+def test_the_urgency_lookahead_reaches_the_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().parameters().urgency_lookahead == timedelta(hours=12)
+    monkeypatch.setenv("URGENCY_LOOKAHEAD_HOURS", "6")
+    assert Settings().parameters().urgency_lookahead == timedelta(hours=6)

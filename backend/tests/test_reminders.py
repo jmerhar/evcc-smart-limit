@@ -996,3 +996,12 @@ def test_spans_are_kept_for_a_day_from_their_start() -> None:
     ended_today = (NOW - timedelta(hours=5), NOW - timedelta(hours=1))
     memory = record_dropped(smart_memory(reminded_blocks=(old, ended_today)), block(NIGHT), NOW)
     assert memory.reminded_blocks == (ended_today, NIGHT_SPAN)
+
+
+def test_an_urgent_charge_is_expected_to_reach_its_target_not_the_charge_limit() -> None:
+    # The empty car's coming hours take it to where its limit stops accepting their price, well
+    # short of the 100% charge limit.
+    plan = _empty_car_plan(smart_memory(), NOW)
+    assert plan.announcement is not None
+    assert 2 < plan.announcement.expected_soc <= 50
+    assert plan.announcement.target == 100

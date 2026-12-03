@@ -78,6 +78,8 @@ class Result:
     #: How often the limit in evcc was changed, and over how many days.
     limit_writes: int = 0
     days: float = 0.0
+    #: The car's charge level at every quarter hour of the run.
+    levels: list[float] = field(default_factory=list)
     lowest_soc: float = 100.0
     charged_kwh: float = 0.0
     paid: float = 0.0
@@ -87,6 +89,10 @@ class Result:
     @property
     def price_paid(self) -> float:
         return self.paid / self.charged_kwh if self.charged_kwh else 0.0
+
+    def share_below(self, level: float) -> float:
+        """The share of the run the car spent below ``level``."""
+        return sum(x < level for x in self.levels) / len(self.levels) if self.levels else 0.0
 
 
 def _between(a: datetime, b: datetime) -> tuple[tuple[datetime, ...], tuple[float, ...]]:
@@ -189,6 +195,7 @@ async def simulate(
                 result.charged_kwh += kwh
                 result.paid += kwh * price
             result.lowest_soc = min(result.lowest_soc, soc)
+            result.levels.append(soc)
 
             for body in sent[before:]:
                 result.reminders.append((local, body))
