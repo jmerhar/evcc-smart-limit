@@ -232,8 +232,11 @@ async def test_a_notifier_that_raises_does_not_stop_the_cycle(tmp_path: Path) ->
     assert store.load(tmp_path / MEMORY_FILE, 1).reminded_blocks == ()
 
 
-async def test_missed_reminders_mute_the_next_one(tmp_path: Path) -> None:
-    """A reminder the car is never plugged in for lapses; after two, the tool stays quiet."""
+async def test_a_missed_reminder_is_recorded_and_a_long_silence_mutes_the_next(
+    tmp_path: Path,
+) -> None:
+    """A reminder the car is not plugged in for lapses at its block's start; reminders that have
+    gone unanswered for three days stop."""
     remember_smart(tmp_path)
     notifier, clock = Notifier(), [DUE]
     fake = night_fake()
@@ -244,12 +247,13 @@ async def test_missed_reminders_mute_the_next_one(tmp_path: Path) -> None:
 
         clock[0] = NIGHT + timedelta(minutes=15)
         await ctl.tick()
-        assert store.load(tmp_path / MEMORY_FILE, 1).missed_reminders == 1
+        assert store.load(tmp_path / MEMORY_FILE, 1).missed_since == NIGHT
 
-    # A fresh memory with two misses, at a time when a window is due: the mute holds it back.
+    # A memory whose first miss is three days old, at a time when a block is due: the mute holds
+    # it back.
     muted_dir = tmp_path / "muted"
     muted_dir.mkdir()
-    remember_smart(muted_dir, missed_reminders=2)
+    remember_smart(muted_dir, missed_since=DUE - timedelta(days=3))
     notifier.bodies.clear()
     fake = night_fake()
     async with fake.client() as client:
@@ -262,21 +266,28 @@ async def test_the_auto_mute_is_logged_when_it_starts_and_when_it_lifts(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level("INFO", logger="evcc_smart_limit.controller")
-    notifier, clock = Notifier(), [NIGHT + timedelta(minutes=15)]
-    remember_smart(tmp_path, pending_reminders=(NIGHT,), missed_reminders=1)
+    first_miss = NIGHT - timedelta(days=3)
+    notifier, clock = Notifier(), [NIGHT - QUARTER]
+    remember_smart(tmp_path, missed_since=first_miss)
     fake = night_fake()
     async with fake.client() as client:
-        await controller(fake, client, tmp_path, clock, notifier).tick()
-    assert "reminders muted: 2 missed" in caplog.text
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        # The first check after a start only learns the state; it is not a change to report.
+        assert "reminders muted" not in caplog.text
+        assert "reminders resumed" not in caplog.text
+        clock[0] = NIGHT
+        await ctl.tick()
+        assert "reminders muted: none answered for 3 days" in caplog.text
 
-    caplog.clear()
-    fake.loadpoints[0].update(connected=True, mode="smart")
-    async with fake.client() as client:
-        await controller(fake, client, tmp_path, clock, notifier).tick()
+        caplog.clear()
+        fake.loadpoints[0].update(connected=True, mode="smart")
+        clock[0] = NIGHT + QUARTER
+        await ctl.tick()
     assert "reminders resumed: the car was plugged in" in caplog.text
 
 
-async def test_a_missed_reminder_is_counted_when_the_planner_tariff_stops_the_decision(
+async def test_a_missed_reminder_is_recorded_when_the_planner_tariff_stops_the_decision(
     tmp_path: Path,
 ) -> None:
     notifier, clock = Notifier(), [NIGHT + timedelta(hours=1)]
@@ -287,7 +298,7 @@ async def test_a_missed_reminder_is_counted_when_the_planner_tariff_stops_the_de
         decision = await controller(fake, client, tmp_path, clock, notifier).tick()
     assert decision is not None and "planner tariff" in decision.reason
     saved = store.load(tmp_path / MEMORY_FILE, 1)
-    assert (saved.pending_reminders, saved.missed_reminders) == ((), 1)
+    assert (saved.pending_reminders, saved.missed_since) == ((), NIGHT)
 
 
 async def test_the_reminder_plan_is_logged_once_when_it_changes(
@@ -310,7 +321,7 @@ async def test_a_block_in_progress_is_logged_once_although_its_start_moves(
 ) -> None:
     """The window's oldest prices leave every check, moving the block's start; one log line."""
     caplog.set_level("INFO", logger="evcc_smart_limit.controller")
-    remember_smart(tmp_path, missed_reminders=0)
+    remember_smart(tmp_path)
     notifier, clock = Notifier(accept=False), [DUE]
     fake = night_fake(vehicleSoc=2)
     fake.rates = rate_rows(NOW, [0.45] * 144)
@@ -376,7 +387,7 @@ async def test_a_noisy_night_gets_one_reminder_and_one_miss(tmp_path: Path) -> N
             clock[0] = DUE + step * QUARTER
             await ctl.tick()
     assert len(notifier.bodies) == 1
-    assert store.load(tmp_path / MEMORY_FILE, 1).missed_reminders == 1
+    assert store.load(tmp_path / MEMORY_FILE, 1).missed_since == NIGHT
 
 
 async def test_a_block_that_creeps_earlier_after_its_reminder_gets_no_second_one(
@@ -512,3 +523,49 @@ async def test_a_car_plugged_in_for_a_reminder_charges_in_the_hours_it_named(
         clock[0] = NIGHT - QUARTER
         decision = await ctl.tick()
     assert decision is not None and decision.limit == 0.25
+
+
+async def test_a_start_while_muted_logs_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path, missed_since=DUE - timedelta(days=4))
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        await controller(fake, client, tmp_path, clock, notifier).tick()
+    assert "reminders muted: none answered for" not in caplog.text
+    assert "reminders resumed" not in caplog.text
+    assert notifier.bodies == []
+
+
+async def test_a_mute_lifted_without_a_plug_in_does_not_claim_one(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path, missed_since=DUE - timedelta(days=4))
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        # The memory is lost while the car is away.
+        (tmp_path / MEMORY_FILE).unlink()
+        remember_smart(tmp_path)
+        clock[0] = DUE + QUARTER
+        await ctl.tick()
+    assert "reminders resumed" in caplog.text
+    assert "plugged in" not in caplog.text.split("reminders resumed", 1)[1].splitlines()[0]
+
+
+async def test_a_plug_in_seen_by_a_look_lifts_the_mute_even_when_the_decision_fails(
+    tmp_path: Path,
+) -> None:
+    remember_smart(tmp_path, missed_since=DUE - timedelta(days=4))
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake(connected=True, mode="smart")
+    fake.fail["/api/tariff"] = 500
+    async with fake.client() as client:
+        await controller(fake, client, tmp_path, clock, notifier).look()
+    saved = store.load(tmp_path / MEMORY_FILE, 1)
+    assert (saved.last_connected, saved.missed_since) == (True, None)

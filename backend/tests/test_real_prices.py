@@ -107,12 +107,16 @@ def test_the_price_window_has_no_gaps_or_overlaps(moment: str) -> None:
     assert slots[-1].end == horizon
 
 
-async def test_an_owner_who_never_plugs_in_is_muted_after_two_misses(tmp_path: Path) -> None:
+async def test_an_owner_who_never_plugs_in_is_muted_after_three_days(tmp_path: Path) -> None:
     start, end = STRETCHES["winter peaks, hourly prices"]
     result = await simulate(day(start), day(end), tmp_path, owner=Owner.NEVER)
     assert result.violations == []
-    assert len(result.reminders) == REMINDERS.auto_mute_after
-    assert store.load(tmp_path / MEMORY_FILE, 1).missed_reminders == REMINDERS.auto_mute_after
+    missed_since = store.load(tmp_path / MEMORY_FILE, 1).missed_since
+    assert missed_since is not None
+    times = [at for at, _ in result.reminders]
+    assert len(times) >= 2
+    # Every reminder came before the reminders had gone unanswered for the mute time.
+    assert all(at - missed_since < REMINDERS.auto_mute for at in times)
 
 
 async def test_a_car_left_to_drain_is_reminded_of_the_cheapest_coming_hours_every_day(
@@ -121,7 +125,7 @@ async def test_a_car_left_to_drain_is_reminded_of_the_cheapest_coming_hours_ever
     # Without the auto-mute, an unplugged car runs down past the urgency floor. It then waits for
     # the cheapest hours within the lookahead, and every day brings a reminder of them.
     start, end = STRETCHES["winter peaks, hourly prices"]
-    unmuted = replace(REMINDERS, auto_mute_after=0)
+    unmuted = replace(REMINDERS, auto_mute=timedelta(0))
     result = await simulate(day(start), day(end), tmp_path, owner=Owner.NEVER, reminders=unmuted)
     assert result.violations == []
     times = [at for at, _ in result.reminders]
