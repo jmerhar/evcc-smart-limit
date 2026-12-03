@@ -117,6 +117,8 @@ class Controller:
         self._record_status = record_status
         self._clock = clock
         self._reminders = reminders
+        #: The last reminder plan logged, so a plan is logged once, when it changes.
+        self._reminder_note: str | None = None
         self._notify = notify
         self._next_decision: datetime | None = None
 
@@ -201,6 +203,8 @@ class Controller:
                 decision = replace(
                     decision, memory=self._settle(decision.memory, reading.lp.connected, now)
                 )
+            if reading.lp.connected:
+                self._reminder_note = None
             if self._reminders and self._notify and not reading.lp.connected and reading.window:
                 decision = await self._reminder(reading, decision, now)
         except EvccError as error:
@@ -269,8 +273,11 @@ class Controller:
             return replace(
                 decision, memory=record_dropped(decision.memory, plan.announcement.start, now)
             )
+        note = f"{plan.action.value}: {plan.reason}"
+        if note != self._reminder_note:
+            logger.info("reminder plan: %s", note)
+            self._reminder_note = note
         if plan.action is not ReminderAction.SEND or plan.announcement is None:
-            logger.debug("no reminder: %s", plan.reason)
             return decision
         title, body = reminder_text(plan.announcement, now, self._reminders, self._params.dry_run)
         try:

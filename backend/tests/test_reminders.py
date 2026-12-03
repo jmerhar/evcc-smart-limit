@@ -112,11 +112,16 @@ def test_the_evening_rule_holds_across_the_spring_change() -> None:
 # --- cheap windows ------------------------------------------------------------------------------
 
 
-def test_cheap_blocks_group_consecutive_slots_and_skip_the_one_in_progress() -> None:
+def test_cheap_blocks_group_consecutive_slots_and_keep_the_one_in_progress() -> None:
     window = slots(NOW, [0.10, 0.10, 0.50, 0.10])
     groups = cheap_blocks(window, 0.20, NOW + timedelta(minutes=1))
-    assert len(groups) == 1
-    assert groups[0].start == NOW + 3 * QUARTER
+    assert [g.start for g in groups] == [NOW, NOW + 3 * QUARTER]
+
+
+def test_cheap_blocks_leave_out_a_block_that_has_ended() -> None:
+    window = slots(NOW, [0.10, 0.50, 0.10])
+    groups = cheap_blocks(window, 0.20, NOW + QUARTER)
+    assert [g.start for g in groups] == [NOW + 2 * QUARTER]
 
 
 def test_a_window_price_is_the_average_weighted_by_length() -> None:
@@ -250,7 +255,8 @@ def test_the_expected_charge_stops_at_the_cheap_hours_in_the_forecast() -> None:
     assert abs(plan.announcement.expected_soc - 79.8) < 0.1
 
 
-def test_a_window_that_has_begun_is_not_announced() -> None:
+def test_a_block_in_progress_during_quiet_hours_waits_for_their_end() -> None:
+    # 02:15 local, inside the quiet hours; the block runs to 06:00 and has ended by 07:00.
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         forecast(NIGHT_BLOCK),
@@ -259,11 +265,11 @@ def test_a_window_that_has_begun_is_not_announced() -> None:
         reminder_params(),
         NIGHT + QUARTER,
     )
-    assert plan.action is ReminderAction.SKIP
-    assert plan.reason == "no new cheap block ahead"
+    assert plan.action is ReminderAction.WAIT
+    assert plan.due == datetime(2026, 11, 16, 6, 0, tzinfo=UTC)
 
 
-def test_a_window_starting_exactly_now_is_not_announced() -> None:
+def test_a_block_starting_exactly_now_counts_as_in_progress() -> None:
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         forecast(NIGHT_BLOCK),
@@ -272,7 +278,93 @@ def test_a_window_starting_exactly_now_is_not_announced() -> None:
         reminder_params(),
         NIGHT,
     )
+    assert plan.action is ReminderAction.WAIT
+    assert plan.announcement is not None and plan.announcement.start == NIGHT
+
+
+#: A daytime block from 15:00 to 17:00 local on the day of NOW: slots 8 to 15.
+DAY_BLOCK = list(range(8, 16))
+#: 15:30 local, half an hour into the daytime block and outside the quiet hours.
+IN_DAY_BLOCK = NOW + timedelta(hours=2, minutes=30)
+#: A car at 90%, which needs about an hour, so the daytime block alone sets the limit.
+NEARLY_FULL = {**UNPLUGGED, "soc": 90.0}
+
+
+def test_a_block_in_progress_is_announced_at_once() -> None:
+    plan = plan_reminder(
+        loadpoint(**NEARLY_FULL),
+        forecast(DAY_BLOCK),
+        smart_memory(),
+        Parameters(),
+        reminder_params(),
+        IN_DAY_BLOCK,
+    )
+    assert plan.action is ReminderAction.SEND
+    assert plan.announcement is not None
+    assert plan.announcement.start == NOW + timedelta(hours=2)
+
+
+def test_a_block_in_progress_is_priced_by_the_hours_still_to_come() -> None:
+    prices = [0.30] * 144
+    prices[8:16] = [0.01, 0.01, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10]
+    window = Window((), tuple(slots(NOW, prices)))
+    plan = plan_reminder(
+        loadpoint(**NEARLY_FULL),
+        window,
+        smart_memory(),
+        Parameters(),
+        reminder_params(),
+        IN_DAY_BLOCK,
+    )
+    assert plan.announcement is not None
+    assert abs(plan.announcement.price - 0.10) < 1e-9
+
+
+def test_an_empty_car_that_accepts_any_price_is_reminded_to_plug_in_now() -> None:
+    # At the urgency floor every price passes, so the whole window is one block, in progress.
+    past = tuple(slots(NOW - timedelta(days=1), [0.20] * 96))
+    future = tuple(slots(NOW, [0.45] * 48))
+    plan = plan_reminder(
+        loadpoint(**{**UNPLUGGED, "soc": 2.0}),
+        Window(past, future),
+        smart_memory(),
+        Parameters(urgency_start=50, urgency_floor=20),
+        reminder_params(),
+        NOW + timedelta(minutes=5),
+    )
+    assert plan.action is ReminderAction.SEND
+    assert plan.announcement is not None
+    assert plan.announcement.start == NOW - timedelta(days=1)
+    assert abs(plan.announcement.price - 0.45) < 1e-9
+
+
+def test_a_block_in_progress_is_not_announced_again_as_it_goes_on() -> None:
+    # The block's start moves later as old prices leave the window, but the mark stays inside it.
+    sent = record_sent(smart_memory(), NOW + timedelta(hours=2), IN_DAY_BLOCK, reminder_params())
+    later = IN_DAY_BLOCK + timedelta(minutes=45)
+    # The window begins a quarter before the mark, so the block's start is not the mark itself.
+    window = Window(
+        (), tuple(slots(NOW + timedelta(hours=2, minutes=15), [0.10] * 7 + [0.30] * 90))
+    )
+    plan = plan_reminder(
+        loadpoint(**NEARLY_FULL), window, sent, Parameters(), reminder_params(), later
+    )
     assert plan.action is ReminderAction.SKIP
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_a_reminder_for_a_block_in_progress_is_missed_only_after_the_lead_time() -> None:
+    sent = record_sent(smart_memory(), NOW + timedelta(hours=2), IN_DAY_BLOCK, reminder_params())
+    assert sent.pending_reminders == (IN_DAY_BLOCK + timedelta(hours=3),)
+    soon = settle(sent, False, IN_DAY_BLOCK + timedelta(hours=1))
+    assert soon.missed_reminders == 0
+    late = settle(sent, False, IN_DAY_BLOCK + timedelta(hours=3))
+    assert (late.pending_reminders, late.missed_reminders) == ((), 1)
+
+
+def test_a_message_for_a_block_in_progress_says_to_plug_in_now() -> None:
+    _, body = reminder_text(_announcement(NOW), NOW + QUARTER, reminder_params())
+    assert body.startswith("Cheap charging hours have started. Plug in now. Car at 48%")
 
 
 def test_an_announced_window_is_not_announced_again() -> None:
@@ -624,3 +716,22 @@ def test_a_daytime_block_and_the_night_block_both_get_an_reminder_with_two_a_day
     )
     assert second.action is ReminderAction.SEND
     assert second.announcement is not None and second.announcement.start == NIGHT
+
+
+def test_the_price_covers_only_the_hours_the_car_needs() -> None:
+    # A car at 90% needs about an hour; the block runs four hours, cheap at first and dearer later.
+    prices = [0.30] * 144
+    prices[8:24] = [0.05] * 4 + [0.20] * 12
+    window = Window((), tuple(slots(NOW, prices)))
+    plan = plan_reminder(
+        loadpoint(**NEARLY_FULL),
+        window,
+        smart_memory(),
+        Parameters(factor=3),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.announcement is not None
+    assert plan.announcement.start == NOW + timedelta(hours=2)
+    # About 1.01 hours: four slots at 0.05 and one at 0.20.
+    assert abs(plan.announcement.price - 0.08) < 1e-9

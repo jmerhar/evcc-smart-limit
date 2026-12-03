@@ -95,6 +95,10 @@ class _Group:
         return self.slots[0].start
 
     @property
+    def end(self) -> datetime:
+        return self.slots[-1].end
+
+    @property
     def price(self) -> float:
         """The average price, weighted by the length of each slot."""
         hours = sum(s.hours for s in self.slots)
@@ -149,21 +153,46 @@ def reminder_due(start: datetime, params: ReminderParameters) -> datetime:
     return due
 
 
-def cheap_blocks(future: tuple[Slot, ...], limit: float, now: datetime) -> list[_Group]:
-    """The runs of consecutive future slots priced at or below ``limit`` that start after ``now``.
+def cheap_blocks(slots: tuple[Slot, ...], limit: float, now: datetime) -> list[_Group]:
+    """The runs of consecutive slots priced at or below ``limit`` that have not ended by ``now``.
 
-    A slot in progress at ``now`` belongs to a block that has already begun, so it is not
-    returned.
+    ``slots`` is the whole price window, past and forecast, so a block that began before ``now``
+    keeps its real start and is returned as in progress. A car that urgency lets accept any price
+    has one such block, covering the whole window.
     """
     groups: list[list[Slot]] = []
-    for slot in future:
+    for slot in slots:
         if slot.price > limit:
             continue
         if groups and groups[-1][-1].end == slot.start:
             groups[-1].append(slot)
         else:
             groups.append([slot])
-    return [_Group(tuple(g)) for g in groups if g[0].start > now]
+    return [_Group(tuple(g)) for g in groups if g[-1].end > now]
+
+
+def _first_hours(slots: tuple[Slot, ...], hours: float) -> tuple[Slot, ...]:
+    """The leading ``slots`` that add up to ``hours``, or all of them when they add up to less."""
+    taken: list[Slot] = []
+    total = 0.0
+    for slot in slots:
+        taken.append(slot)
+        total += slot.hours
+        if total >= hours - 1e-9:
+            break
+    return tuple(taken)
+
+
+def _announced(block: _Group, marks: tuple[datetime, ...], now: datetime) -> bool:
+    """Whether ``block`` has been announced or passed over, going by the remembered ``marks``.
+
+    A block ahead is marked by its start. A block in progress is marked by the time it was
+    handled, since its start can move as the oldest prices leave the window; any mark inside it
+    counts.
+    """
+    if block.start > now:
+        return block.start in marks
+    return any(block.start <= mark < block.end for mark in marks)
 
 
 def plan_reminder(
@@ -211,8 +240,8 @@ def plan_reminder(
 
     new = [
         g
-        for g in cheap_blocks(window.future, decision.limit, now)
-        if g.start not in memory.reminded_starts
+        for g in cheap_blocks(window.slots, decision.limit, now)
+        if not _announced(g, memory.reminded_starts, now)
     ]
     if not new:
         return ReminderPlan(ReminderAction.SKIP, "no new cheap block ahead")
@@ -226,9 +255,13 @@ def plan_reminder(
         * params.efficiency
     )
     capacity = params.capacity_kwh or lp.capacity_kwh or 0.0
+    # The price of the hours the car would charge in: the block's hours still to come, as many as
+    # the car needs to reach its target.
+    needed = decision.energy_kwh / (charge_power_kw(assumed, params) * params.efficiency)
+    ahead = _Group(_first_hours(tuple(slot for slot in first.slots if slot.end > now), needed))
     announcement = Announcement(
         start=first.start,
-        price=first.price,
+        price=ahead.price,
         soc=decision.soc,
         expected_soc=min(lp.limit_soc, decision.soc + cheap_kwh / capacity * 100),
         target=lp.limit_soc,
@@ -255,27 +288,38 @@ def plan_reminder(
     return ReminderPlan(ReminderAction.SEND, "block due", announcement)
 
 
-def _remembered(memory: Memory, start: datetime, now: datetime) -> tuple[datetime, ...]:
-    """The block starts remembered after ``start`` was handled.
+def _mark(start: datetime, now: datetime) -> datetime:
+    """What marks the block starting at ``start`` as handled: its start, or ``now`` once begun."""
+    return start if start > now else now
 
-    Starts that began more than a day ago are forgotten: no block is considered once it has begun.
+
+def _remembered(memory: Memory, start: datetime, now: datetime) -> tuple[datetime, ...]:
+    """The marks remembered after the block starting at ``start`` was handled.
+
+    Marks more than a day old are forgotten, so a block still in progress a day later can be
+    announced again.
     """
-    kept = (s for s in (*memory.reminded_starts, start) if s > now - timedelta(days=1))
-    return tuple(sorted(set(kept)))
+    marks = (*memory.reminded_starts, _mark(start, now))
+    return tuple(sorted({m for m in marks if m > now - timedelta(days=1)}))
 
 
 def record_sent(
     memory: Memory, start: datetime, now: datetime, reminder: ReminderParameters
 ) -> Memory:
-    """The memory after a reminder for the block starting at ``start`` was sent."""
+    """The memory after a reminder for the block starting at ``start`` was sent.
+
+    The reminder is answered by a plug-in before the block starts, or, for a block already in
+    progress, within ``lead`` of the reminder; otherwise it is missed.
+    """
     day = _day(now, reminder.zone).isoformat()
     used = memory.reminders_sent if memory.reminders_day == day else 0
+    deadline = start if start > now else now + reminder.lead
     return replace(
         memory,
         reminded_starts=_remembered(memory, start, now),
         reminders_day=day,
         reminders_sent=used + 1,
-        pending_reminders=tuple(sorted({*memory.pending_reminders, start})),
+        pending_reminders=tuple(sorted({*memory.pending_reminders, deadline})),
     )
 
 
@@ -288,7 +332,7 @@ def settle(memory: Memory, connected: bool, now: datetime) -> Memory:
     """The memory with the reminders answered or missed by now.
 
     A plug-in answers every pending reminder and clears the count of missed ones. While the car
-    stays unplugged, a pending reminder whose block has begun is missed.
+    stays unplugged, a pending reminder whose deadline has passed is missed.
     """
     if connected:
         return replace(memory, pending_reminders=(), missed_reminders=0)
@@ -301,7 +345,7 @@ def settle(memory: Memory, connected: bool, now: datetime) -> Memory:
 
 
 def record_dropped(memory: Memory, start: datetime, now: datetime) -> Memory:
-    """The memory after the window starting at ``start`` was passed over without a reminder."""
+    """The memory after the block starting at ``start`` was passed over without a reminder."""
     return replace(memory, reminded_starts=_remembered(memory, start, now))
 
 
@@ -335,15 +379,14 @@ def reminder_text(
     zone = reminder.zone
     start = announcement.start.astimezone(zone)
     today = _day(now, zone)
-    if start.date() == today:
-        when = "today"
-    elif start.date() == today + timedelta(days=1):
-        # Only a block that starts after midnight is "tonight"; one in the morning is "tomorrow".
-        when = "tonight" if start.time() < DAWN else "tomorrow"
+    if announcement.start <= now:
+        lead = "Cheap charging hours have started. Plug in now. "
     else:
-        when = f"on {start.date().isoformat()}"
+        lead = (
+            f"Cheap charging hours {_when(start, today)} from {start:%H:%M}. Plug in before then. "
+        )
     body = (
-        f"Cheap charging hours {when} from {start:%H:%M}. Plug in before then. "
+        f"{lead}"
         f"Car at {announcement.soc:.0f}%, expected to charge to about "
         f"{announcement.expected_soc:.0f}% (target {announcement.target:.0f}%). "
         f"Average price {_money(announcement.price, announcement.currency)}/kWh."
@@ -354,3 +397,13 @@ def reminder_text(
             " block because of it."
         )
     return TITLE, body
+
+
+def _when(start: datetime, today: date) -> str:
+    """The day of a block starting at ``start`` (local), as the message says it."""
+    if start.date() == today:
+        return "today"
+    if start.date() == today + timedelta(days=1):
+        # Only a block that starts after midnight is "tonight"; one in the morning is "tomorrow".
+        return "tonight" if start.time() < DAWN else "tomorrow"
+    return f"on {start.date().isoformat()}"

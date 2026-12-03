@@ -195,8 +195,10 @@ It announces only blocks it would charge in. Times are read in `TZ`:
 
 - a block that starts before noon is announced on the evening before, at `REMINDERS_EVENING_TIME`;
 - a block that starts at or after noon is announced `REMINDERS_LEAD_HOURS` before it starts;
+- a block that has already started is announced at once, telling you to plug in now. A nearly
+  empty car that urgency lets accept any price has such a block all the time;
 - no reminder is sent in the quiet hours. A block whose time falls in them is announced at their end,
-  if it hasn't started by then.
+  if it hasn't ended by then.
 
 Each block is announced once. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local day, and it defaults
 to 2 for a reason: a block starting in the afternoon is announced in the morning, and the night's
@@ -204,19 +206,19 @@ block is announced the evening before. With one reminder a day, the morning remi
 allowance and the night block would never be announced. A block that goes over the cap is not
 announced, and is not announced later either.
 
-A reminder is missed if its block begins while the car is still unplugged.
+A reminder is missed if the car is still unplugged when its block begins, or, for a block that had
+already started, `REMINDERS_LEAD_HOURS` after the reminder.
 After `REMINDERS_AUTO_MUTE_AFTER` misses since the car was last plugged in, reminders stop until it is
 plugged in at your charger. A plug-in at a public charger doesn't count, since evcc can't see it.
 
 If sending fails, the tool tries again at its next check, for as long as the block is still ahead
 and still worth charging in.
 
-The message gives the time to plug in by, the charge level now, the level the car is expected to
-reach in the cheap hours of the forecast, the target, and the average price in your tariff's
-currency. It says "expected", since prices are forecasts. evcc reports Off while the car is
+The message gives the time to plug in by (or "now"), the charge level now, the level the car is
+expected to reach in the cheap hours of the forecast, the target, and the average price of the hours
+it would charge in, in your tariff's currency. It says "expected", since prices are forecasts. evcc reports Off while the car is
 unplugged, so the reminder assumes the mode the charging point had just before the car was unplugged.
-In a dry run
-the message says that the car will not charge in the block because of this tool.
+In a dry run the message says that the car will not charge in the block because of this tool.
 
 ## Day to day
 
@@ -255,6 +257,7 @@ the message says that the car will not charge in the block because of this tool.
 | `skip: evcc charges by a planner tariff …` | evcc's planner tariff isn't the grid price (e.g. a CO₂ tariff), so a price limit would mean something else. Not supported. |
 | `skip: evcc's optimizer controls this charging point` | evcc's optimizer sets the limit itself. |
 | `reminders muted: N missed …` | Not an error. Reminders stopped after `REMINDERS_AUTO_MUTE_AFTER` missed ones, and resume when the car is plugged in at your charger. |
+| `reminder plan: …` | Not an error. What the reminders are doing while the car is unplugged (waiting, skipping and why, or sending), logged when it changes. |
 | `reminder not sent; trying again at the next check` | The notification service refused the message or can't be reached. Check `REMINDERS_URL` and that the service is up. |
 | `… no forecast slot at or below it` | Not an error: no price in the forecast is low enough yet, so the car waits. If it waits too long after a price rise, turn on urgency. |
 
