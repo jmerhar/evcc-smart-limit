@@ -1,9 +1,10 @@
-"""Plug-in reminders run against Frank Energie's real prices, through the controller.
+"""The controller run against Frank Energie's real prices.
 
 The fixture holds Frank's published all-in electricity prices (hourly before October 2025, then
 quarter-hourly). A simulation drives :class:`Controller` every 15 minutes with a stand-in evcc
 that shows a week of those prices as history and the day-ahead forecast as published at 13:00,
-a car that drives on most days, and an owner who plugs in only when reminded (or never).
+a car that drives on most days, and an owner who plugs in whenever the car is home, only when
+reminded, or never.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import random
 from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -41,6 +43,14 @@ REMINDERS = ReminderParameters(
 PARAMS = Parameters(factor=2, urgency_start=50, urgency_floor=20)
 
 
+class Owner(StrEnum):
+    """When the simulated owner plugs the car in."""
+
+    ALWAYS = "always"  # whenever the car is home
+    REMINDED = "reminded"  # only when a reminder says so
+    NEVER = "never"
+
+
 @cache
 def prices() -> tuple[tuple[datetime, ...], tuple[float, ...]]:
     """Quarter-hour start times (UTC) and prices; an hourly price covers its four quarters."""
@@ -65,6 +75,9 @@ class Result:
     #: was still waiting for a plug-in.
     violations: list[str] = field(default_factory=list)
     plug_ins: int = 0
+    #: How often the limit in evcc was changed, and over how many days.
+    limit_writes: int = 0
+    days: float = 0.0
     lowest_soc: float = 100.0
     charged_kwh: float = 0.0
     paid: float = 0.0
@@ -100,7 +113,7 @@ async def simulate(
     end: datetime,
     data_dir: Path,
     *,
-    follow: bool = True,
+    owner: Owner = Owner.REMINDED,
     seed: int = 1,
     reminders: ReminderParameters = REMINDERS,
 ) -> Result:
@@ -158,7 +171,8 @@ async def simulate(
                 soc = max(5.0, soc - rnd.uniform(10, 60) * 0.22 / CAPACITY_KWH * 100)
             if connected and away:
                 connected = False
-            if not connected and not away and plug_at is not None and now >= plug_at:
+            wants_plug = owner is Owner.ALWAYS or (plug_at is not None and now >= plug_at)
+            if not connected and not away and wants_plug:
                 connected, plug_at = True, None
                 result.plug_ins += 1
             if connected:
@@ -191,9 +205,11 @@ async def simulate(
                     waiting_until = now + reminders.lead
                 else:
                     waiting_until = _plug_in_time(body, now) + QUARTER
-                if follow:
+                if owner is Owner.REMINDED:
                     plug_at = _plug_in_time(body, now)
             now += QUARTER
             clock[0] = now
     result.average_price = total / quarters if quarters else 0.0
+    result.limit_writes = len(fake.posts)
+    result.days = (end - start).total_seconds() / 86400
     return result

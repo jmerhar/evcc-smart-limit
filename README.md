@@ -334,11 +334,12 @@ Reports from other setups are welcome: open an issue from the
 ```sh
 make install   # virtualenv with the test tools
 make check     # lint and the test suite with coverage, as CI runs them
-make simulate  # plug-in reminders over the whole price history in the fixtures (a few minutes)
+make simulate  # the service over the whole price history in the fixtures (several minutes)
 ```
 
-The tests run plug-in reminders over a few weeks of Frank Energie's published prices, kept in
-`backend/tests/fixtures/`; `make simulate` runs them over the whole history there.
+The tests also run the service over a few weeks of Frank Energie's published prices, kept in
+`backend/tests/fixtures/`, with a car left plugged in and one plugged in only when reminded;
+`make simulate` runs them over the whole history there.
 
 ## Licence
 
