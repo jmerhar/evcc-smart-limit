@@ -54,6 +54,8 @@ class Loadpoint:
     charging: bool = False
     #: The tariff's currency, as an ISO 4217 code, from evcc; None when evcc does not report one.
     currency: str | None = None
+    #: The vehicle evcc has on the charging point, even while unplugged when it is the default one.
+    vehicle: str | None = None
 
 
 @dataclass(frozen=True)

@@ -933,3 +933,66 @@ def test_an_announced_block_that_grows_past_its_remembered_end_is_not_announced_
         NOW + timedelta(hours=4, minutes=15),
     )
     assert plan.reason == "no new cheap block ahead"
+
+
+def test_off_with_a_default_vehicle_stops_reminders() -> None:
+    # evcc keeps the default vehicle assigned while unplugged; Off then is what the next plug-in
+    # uses.
+    plan = plan_reminder(
+        loadpoint(**{**UNPLUGGED, "vehicle": "db:1"}),
+        forecast(NIGHT_BLOCK),
+        smart_memory(),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.reason == "the next plug-in would charge in off"
+
+
+def test_off_without_a_vehicle_falls_back_to_the_last_connection() -> None:
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        forecast(NIGHT_BLOCK),
+        smart_memory(),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.action is ReminderAction.WAIT
+
+
+def test_a_block_whose_start_creeps_later_is_still_the_announced_one() -> None:
+    later = forecast(NIGHT_BLOCK[2:])  # the block now starts at 02:30
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        later,
+        smart_memory(reminded_blocks=(NIGHT_SPAN,)),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_a_block_cut_at_the_forecast_end_stays_announced_once_that_end_passes() -> None:
+    # Announced as 15:00 to the forecast's end at 01:00. With tomorrow's prices it runs to 05:00
+    # and, at a slightly lower limit, starts at 15:15. At 01:30 the remembered span has ended.
+    cut = smart_memory(reminded_blocks=((NOW + timedelta(hours=2), NOW + timedelta(hours=12)),))
+    prices = [0.30] * 144
+    prices[9:68] = [0.10] * 59
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        Window((), tuple(slots(NOW, prices))),
+        cut,
+        Parameters(),
+        reminder_params(quiet_start=time(0), quiet_end=time(0)),
+        NOW + timedelta(hours=12, minutes=30),
+    )
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_spans_are_kept_for_a_day_from_their_start() -> None:
+    old = (NOW - timedelta(hours=25), NOW - timedelta(hours=24, minutes=30))
+    ended_today = (NOW - timedelta(hours=5), NOW - timedelta(hours=1))
+    memory = record_dropped(smart_memory(reminded_blocks=(old, ended_today)), block(NIGHT), NOW)
+    assert memory.reminded_blocks == (ended_today, NIGHT_SPAN)

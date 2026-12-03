@@ -199,8 +199,10 @@ enough.
 
 What counts as a block: the hours the car would charge in if it were plugged in now, at the price
 limit the tool would set. Cheap hours up to an hour apart belong to one block, since one plug-in
-covers them all. The car is assumed to charge in the mode evcc shows while it is unplugged, or, when
-evcc shows Off, in the mode it had at the last plug-in; reminders are sent only for Smart.
+covers them all. The car is assumed to charge in the mode evcc shows while it is unplugged, which
+with a default vehicle is that vehicle's mode, and reminders are sent only for Smart: switching the
+charging point to Off stops them. Without a default vehicle, when evcc shows Off, the mode just
+before the car was unplugged counts.
 
 When a reminder is sent (times in `TZ`, checked every 15 minutes, so a reminder can come up to 15
 minutes late):
@@ -214,7 +216,9 @@ minutes late):
   by then.
 
 One reminder is outstanding at a time: after a reminder, none is sent until you plug in or the
-block starts (for a block already under way, until `REMINDERS_LEAD_HOURS` have passed). A block is
+block starts (for a block already under way, until `REMINDERS_LEAD_HOURS` have passed). So a late
+evening block and the night's block after it share one reminder, for the first: once plugged in, the
+car charges in both. A block is
 announced once, even as its start and end move with the charge level and the prices, and a short
 plug-in doesn't make it announced again. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local
 day, and defaults to 2 so that an afternoon block (announced in the morning) and the night's block
@@ -271,7 +275,8 @@ dry run the message says that the car will not charge in the block because of th
 | `reminders muted: N missed …` | Not an error. Reminders stopped after `REMINDERS_AUTO_MUTE_AFTER` missed ones, and resume when the car is plugged in at your charger. |
 | `reminder plan: …` | Not an error. What the reminders are doing while the car is unplugged (waiting, skipping and why, or sending), logged when it changes. |
 | `reminder not sent; trying again at the next check` | The notification service refused the message or can't be reached. Check `REMINDERS_URL` and that the service is up. |
-| `reminder could not be sent` | The notification service failed with an error, or took longer than a minute; the traceback says which. It is tried again at the next check. |
+| `reminder could not be sent` | The notification service failed with an error; the traceback says which. It is tried again at the next check. |
+| `reminder took over 60s to send and may still arrive` | The notification service is slow. The reminder counts as sent, so it isn't repeated if it does arrive late. |
 | `REMINDERS_URL is not a URL Apprise can send to` | At start: Apprise does not recognise the URL, so no reminder will arrive. Check it against [Apprise's URL formats](https://github.com/caronc/apprise/wiki). |
 | `reminder not sent: the memory file cannot be saved …` | The data volume is full or not writable. Nothing is sent until the tool can record the reminder, so it can't repeat one. |
 | `block from … not announced: the day's reminders are used up` | Not an error. `REMINDERS_MAX_PER_DAY` reminders went out today, so this block is passed over. |

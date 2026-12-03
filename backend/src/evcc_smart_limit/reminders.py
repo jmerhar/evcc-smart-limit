@@ -202,32 +202,28 @@ def _first_hours(slots: tuple[Slot, ...], hours: float) -> tuple[Slot, ...]:
 
 
 def _announced(block: _Group, spans: tuple[tuple[datetime, datetime], ...], now: datetime) -> bool:
-    """Whether ``block`` is one already announced or passed over, going by the remembered spans.
+    """Whether ``block`` overlaps a span remembered within ``REMEMBER_FOR``.
 
-    A block's start and end move as the limit changes with the charge level and as prices enter
-    and leave the window, so it is matched loosely: it counts as announced if it overlaps a span
-    that has not ended, or if it contains the start of a span begun within ``REMEMBER_FOR``, as
-    an announced block does when it grows past its remembered end. A long block in progress, such
-    as a nearly empty car's, therefore gets a reminder at most once in ``REMEMBER_FOR``.
+    Overlap rather than an exact match, because a block's start and end move as the limit changes
+    with the charge level and as prices enter and leave the window, and a block announced before
+    the next day's prices are known was remembered only up to the end of the forecast. A long block
+    in progress, such as a nearly empty car's, therefore gets a reminder at most once in
+    ``REMEMBER_FOR``.
     """
     recent = now - REMEMBER_FOR
-    for start, end in spans:
-        if block.start < end and start < block.end and end > now:
-            return True
-        if block.start <= start < block.end and start > recent:
-            return True
-    return False
+    return any(start < block.end and block.start < end and start > recent for start, end in spans)
 
 
 def _mode(lp: Loadpoint, memory: Memory) -> str | None:
     """The mode the next plug-in would charge in.
 
-    evcc shows the mode that applies at the next plug-in while the car is unplugged, except when
-    it shows Off: on unplug it sets its default mode, often Off, and applies the car's own mode
-    only once the car is recognised again. Then the mode from the last connection counts.
+    While the car is unplugged, evcc applies the charging point's default vehicle, if it has one,
+    with that vehicle's mode, so the mode it shows is the one the next plug-in uses, Off included.
+    Without a default vehicle it shows its default mode, often Off, and applies a car's own mode
+    only once the car is recognised again; then the mode from the last connection counts.
     """
-    if lp.mode and lp.mode != "off":
-        return lp.mode
+    if lp.vehicle or (lp.mode and lp.mode != "off"):
+        return lp.mode or None
     return memory.last_connected_mode
 
 
@@ -339,9 +335,9 @@ def _span(announcement: Announcement, now: datetime) -> tuple[datetime, datetime
 def _remembered(
     memory: Memory, announcement: Announcement, now: datetime
 ) -> tuple[tuple[datetime, datetime], ...]:
-    """The spans remembered after ``announcement`` was handled, without those that have ended."""
+    """The spans remembered after ``announcement`` was handled, without those too old to count."""
     spans = (*memory.reminded_blocks, _span(announcement, now))
-    return tuple(sorted({span for span in spans if span[1] > now}))
+    return tuple(sorted({span for span in spans if span[0] > now - REMEMBER_FOR}))
 
 
 def record_sent(

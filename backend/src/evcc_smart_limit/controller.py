@@ -302,6 +302,13 @@ class Controller:
         title, body = reminder_text(plan.announcement, now, self._reminders, self._params.dry_run)
         try:
             sent = await asyncio.wait_for(self._notify(title, body), NOTIFY_TIMEOUT_SECONDS)
+        except TimeoutError:
+            # The send carries on in its own thread and may still arrive, so it stays recorded
+            # rather than being sent again.
+            logger.warning(
+                "reminder took over %ds to send and may still arrive", NOTIFY_TIMEOUT_SECONDS
+            )
+            return replace(decision, memory=sent_memory)
         except Exception:  # a notifier must never stop the decision loop
             logger.exception("reminder could not be sent")
             sent = False

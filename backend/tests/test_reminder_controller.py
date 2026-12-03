@@ -41,7 +41,8 @@ def night_fake(**loadpoint: object) -> FakeEvcc:
     prices = [0.30] * 144
     for i in range(52, 68):
         prices[i] = 0.10
-    values: dict[str, object] = {"connected": False, "mode": "off", "vehicleSoc": 80}
+    # As with a default vehicle: evcc keeps it assigned, in its own Smart mode, while unplugged.
+    values: dict[str, object] = {"connected": False, "mode": "smart", "vehicleSoc": 80}
     values.update(loadpoint)
     return FakeEvcc(
         loadpoints=[evcc_loadpoint(**values)],
@@ -415,13 +416,16 @@ async def test_a_memory_that_cannot_be_saved_stops_the_send(
     assert "the memory file cannot be saved" in caplog.text
 
 
-async def test_a_notifier_that_hangs_counts_as_a_failed_send(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_a_send_that_times_out_stays_recorded_and_is_not_sent_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A timed-out send carries on in its thread and may arrive, so it must not be repeated."""
     remember_smart(tmp_path)
     monkeypatch.setattr(controller_module, "NOTIFY_TIMEOUT_SECONDS", 0.01)
+    calls: list[str] = []
 
     async def hang(title: str, body: str) -> bool:
+        calls.append(body)
         await asyncio.sleep(10)
         return True
 
@@ -437,8 +441,12 @@ async def test_a_notifier_that_hangs_counts_as_a_failed_send(
             reminders=ReminderParameters(zone=ZONE),
             notify=hang,
         )
-        assert await ctl.tick() is not None
-    assert store.load(tmp_path / MEMORY_FILE, 1).pending_reminders == ()
+        await ctl.tick()
+        clock[0] = DUE + QUARTER
+        await ctl.tick()
+    assert len(calls) == 1
+    assert store.load(tmp_path / MEMORY_FILE, 1).pending_reminders == (NIGHT,)
+    assert "may still arrive" in caplog.text
 
 
 async def test_the_plan_is_logged_again_after_a_plug_in(
@@ -454,7 +462,7 @@ async def test_the_plan_is_logged_again_after_a_plug_in(
         fake.loadpoints[0].update(connected=True, mode="smart")
         clock[0] = NOW + QUARTER
         await ctl.tick()
-        fake.loadpoints[0].update(connected=False, mode="off")
+        fake.loadpoints[0].update(connected=False, mode="smart")
         clock[0] = NOW + 2 * QUARTER
         await ctl.tick()
     assert caplog.text.count("reminder plan: wait") == 2
