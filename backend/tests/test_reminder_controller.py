@@ -111,7 +111,7 @@ async def test_a_failed_send_is_tried_again_at_the_next_cycle(tmp_path: Path) ->
 
 @pytest.mark.parametrize(
     "change",
-    ["window started", "car plugged in", "charged", "prices flat"],
+    ["window started", "car plugged in", "charged", "block gone"],
 )
 async def test_a_failed_send_is_not_retried_once_the_window_is_no_longer_relevant(
     tmp_path: Path, change: str
@@ -132,7 +132,8 @@ async def test_a_failed_send_is_not_retried_once_the_window_is_no_longer_relevan
         elif change == "charged":
             fake.loadpoints[0]["vehicleSoc"] = 99
         else:
-            fake.rates = rate_rows(NOW, [0.30] * 144)
+            # Every future price above the history, so no block is left to charge in.
+            fake.rates = rate_rows(NOW, [0.50] * 144)
         await ctl.tick()
     assert len(notifier.bodies) == 1
 
@@ -282,3 +283,68 @@ async def test_a_missed_reminder_is_counted_when_the_planner_tariff_stops_the_de
     assert decision is not None and "planner tariff" in decision.reason
     saved = store.load(tmp_path / MEMORY_FILE, 1)
     assert (saved.pending_reminders, saved.missed_reminders) == ((), 1)
+
+
+async def test_the_reminder_plan_is_logged_once_when_it_changes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [NOW]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        clock[0] = NOW + timedelta(minutes=15)
+        await ctl.tick()
+    assert caplog.text.count("reminder plan: wait") == 1
+
+
+async def test_a_block_in_progress_is_logged_once_although_its_start_moves(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The window's oldest prices leave every check, moving the block's start; one log line."""
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path, missed_reminders=0)
+    notifier, clock = Notifier(accept=False), [DUE]
+    fake = night_fake(vehicleSoc=2)
+    fake.rates = rate_rows(NOW, [0.45] * 144)
+    async with fake.client() as client:
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"),
+            1,
+            Parameters(urgency_start=50, urgency_floor=20),
+            tmp_path,
+            clock=lambda: clock[0],
+            reminders=ReminderParameters(zone=ZONE),
+            notify=notifier,
+        )
+        for step in range(4):
+            clock[0] = DUE + step * timedelta(minutes=15)
+            await ctl.tick()
+    assert len(notifier.bodies) == 4
+    assert caplog.text.count("reminder plan: send") == 1
+
+
+async def test_a_block_whose_start_creeps_earlier_is_logged_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Cheap from 19:00 to 21:00 local and slightly dearer from 18:00: as the charge level drops,
+    # the block starts an hour earlier and its reminder is due an hour earlier, on the same day.
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path)
+    prices = [0.30] * 144
+    prices[20:24] = [0.15] * 4
+    prices[24:32] = [0.10] * 8
+    fake = night_fake(vehicleSoc=90)
+    fake.rates = rate_rows(NOW, prices)
+    notifier, clock = Notifier(), [NOW]
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        fake.loadpoints[0]["vehicleSoc"] = 75
+        clock[0] = NOW + timedelta(minutes=15)
+        await ctl.tick()
+    assert "reminder due at 2026-11-15T16:00+01:00" in caplog.text
+    assert caplog.text.count("reminder plan: wait") == 1
+    assert notifier.bodies == []
