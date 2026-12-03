@@ -176,8 +176,7 @@ def cheap_blocks(slots: tuple[Slot, ...], limit: float, now: datetime) -> list[_
 
     Cheap slots up to ``JOIN_GAP`` apart belong to one block. ``slots`` is the whole price window,
     past and forecast, so a block that began before ``now`` keeps its real start and is returned
-    as in progress. A car that urgency lets accept any price has one such block, covering the
-    whole window.
+    as in progress.
     """
     groups: list[list[Slot]] = []
     for slot in slots:
