@@ -273,9 +273,18 @@ class Controller:
             return replace(
                 decision, memory=record_dropped(decision.memory, plan.announcement.start, now)
             )
-        note = f"{plan.action.value}: {plan.reason}"
+        # Keyed by the block's local day rather than the wording, so a start and due time that move
+        # with the charge level, or with the window for a block in progress, are logged once.
+        block = plan.announcement
+        if block is None:
+            key = plan.reason
+        elif block.start <= now:
+            key = "in progress"
+        else:
+            key = block.start.astimezone(self._reminders.zone).date().isoformat()
+        note = f"{plan.action.value}: {key}"
         if note != self._reminder_note:
-            logger.info("reminder plan: %s", note)
+            logger.info("reminder plan: %s: %s", plan.action.value, plan.reason)
             self._reminder_note = note
         if plan.action is not ReminderAction.SEND or plan.announcement is None:
             return decision

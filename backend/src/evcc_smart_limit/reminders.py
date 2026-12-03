@@ -22,6 +22,10 @@ NOON = time(12)
 #: A block starting before this time of day, on the next day, is called "tonight" in the message.
 DAWN = time(6)
 
+#: How long a handled block is remembered, so a block still in progress after this is announced
+#: again.
+REMEMBER_FOR = timedelta(days=1)
+
 #: The title of every reminder.
 TITLE = "Cheap car charging coming up"
 
@@ -135,6 +139,11 @@ def _quiet_end_after(local: datetime, params: ReminderParameters) -> datetime:
     return due
 
 
+def _local(at: datetime, reminder: ReminderParameters) -> str:
+    """``at`` as a local time to the minute, for the log."""
+    return at.astimezone(reminder.zone).isoformat(timespec="minutes")
+
+
 def reminder_due(start: datetime, params: ReminderParameters) -> datetime:
     """When the reminder for a block starting at ``start`` is due.
 
@@ -192,7 +201,8 @@ def _announced(block: _Group, marks: tuple[datetime, ...], now: datetime) -> boo
     """
     if block.start > now:
         return block.start in marks
-    return any(block.start <= mark < block.end for mark in marks)
+    recent = now - REMEMBER_FOR
+    return any(block.start <= mark < block.end and mark > recent for mark in marks)
 
 
 def plan_reminder(
@@ -270,7 +280,7 @@ def plan_reminder(
     due = reminder_due(first.start, reminder)
     if now < due:
         return ReminderPlan(
-            ReminderAction.WAIT, f"reminder due at {due.isoformat()}", announcement, due
+            ReminderAction.WAIT, f"reminder due at {_local(due, reminder)}", announcement, due
         )
     local_now = now.astimezone(reminder.zone)
     if in_quiet(local_now.time(), reminder.quiet_start, reminder.quiet_end):
@@ -278,7 +288,7 @@ def plan_reminder(
         # started by then, and is otherwise past its time and lapses.
         end = _quiet_end_after(local_now, reminder)
         return ReminderPlan(
-            ReminderAction.WAIT, f"reminder due at {end.isoformat()}", announcement, end
+            ReminderAction.WAIT, f"reminder due at {_local(end, reminder)}", announcement, end
         )
     used = (
         memory.reminders_sent if memory.reminders_day == _day(now, reminder.zone).isoformat() else 0
@@ -300,7 +310,7 @@ def _remembered(memory: Memory, start: datetime, now: datetime) -> tuple[datetim
     announced again.
     """
     marks = (*memory.reminded_starts, _mark(start, now))
-    return tuple(sorted({m for m in marks if m > now - timedelta(days=1)}))
+    return tuple(sorted({m for m in marks if m > now - REMEMBER_FOR}))
 
 
 def record_sent(
@@ -331,11 +341,12 @@ def is_muted(memory: Memory, reminder: ReminderParameters) -> bool:
 def settle(memory: Memory, connected: bool, now: datetime) -> Memory:
     """The memory with the reminders answered or missed by now.
 
-    A plug-in answers every pending reminder and clears the count of missed ones. While the car
-    stays unplugged, a pending reminder whose deadline has passed is missed.
+    A plug-in answers every pending reminder, clears the count of missed ones and forgets the
+    blocks handled, so the next time the car is unplugged starts afresh. While the car stays
+    unplugged, a pending reminder whose deadline has passed is missed.
     """
     if connected:
-        return replace(memory, pending_reminders=(), missed_reminders=0)
+        return replace(memory, pending_reminders=(), missed_reminders=0, reminded_starts=())
     began = [s for s in memory.pending_reminders if s <= now]
     return replace(
         memory,

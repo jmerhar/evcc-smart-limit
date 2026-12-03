@@ -298,3 +298,53 @@ async def test_the_reminder_plan_is_logged_once_when_it_changes(
         clock[0] = NOW + timedelta(minutes=15)
         await ctl.tick()
     assert caplog.text.count("reminder plan: wait") == 1
+
+
+async def test_a_block_in_progress_is_logged_once_although_its_start_moves(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The window's oldest prices leave every check, moving the block's start; one log line."""
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path, missed_reminders=0)
+    notifier, clock = Notifier(accept=False), [DUE]
+    fake = night_fake(vehicleSoc=2)
+    fake.rates = rate_rows(NOW, [0.45] * 144)
+    async with fake.client() as client:
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"),
+            1,
+            Parameters(urgency_start=50, urgency_floor=20),
+            tmp_path,
+            clock=lambda: clock[0],
+            reminders=ReminderParameters(zone=ZONE),
+            notify=notifier,
+        )
+        for step in range(4):
+            clock[0] = DUE + step * timedelta(minutes=15)
+            await ctl.tick()
+    assert len(notifier.bodies) == 4
+    assert caplog.text.count("reminder plan: send") == 1
+
+
+async def test_a_block_whose_start_creeps_earlier_is_logged_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Cheap from 19:00 to 21:00 local and slightly dearer from 18:00: as the charge level drops,
+    # the block starts an hour earlier and its reminder is due an hour earlier, on the same day.
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path)
+    prices = [0.30] * 144
+    prices[20:24] = [0.15] * 4
+    prices[24:32] = [0.10] * 8
+    fake = night_fake(vehicleSoc=90)
+    fake.rates = rate_rows(NOW, prices)
+    notifier, clock = Notifier(), [NOW]
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        fake.loadpoints[0]["vehicleSoc"] = 75
+        clock[0] = NOW + timedelta(minutes=15)
+        await ctl.tick()
+    assert "reminder due at 2026-11-15T16:00+01:00" in caplog.text
+    assert caplog.text.count("reminder plan: wait") == 1
+    assert notifier.bodies == []

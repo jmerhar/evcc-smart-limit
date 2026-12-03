@@ -735,3 +735,33 @@ def test_the_price_covers_only_the_hours_the_car_needs() -> None:
     assert plan.announcement.start == NOW + timedelta(hours=2)
     # About 1.01 hours: four slots at 0.05 and one at 0.20.
     assert abs(plan.announcement.price - 0.08) < 1e-9
+
+
+def _empty_car_plan(memory: Memory, now: datetime):  # noqa: ANN202
+    """The plan for a car at 2% that urgency lets accept any price, with two days of history."""
+    past = tuple(slots(now - timedelta(days=2), [0.20] * 192))
+    future = tuple(slots(now, [0.45] * 48))
+    return plan_reminder(
+        loadpoint(**{**UNPLUGGED, "soc": 2.0}),
+        Window(past, future),
+        memory,
+        Parameters(urgency_start=50, urgency_floor=20),
+        reminder_params(),
+        now,
+    )
+
+
+def test_an_old_mark_inside_a_block_in_progress_does_not_silence_it() -> None:
+    # A mark left more than a day ago, inside the block, without any later reminder to prune it.
+    stale = smart_memory(reminded_starts=(NOW - timedelta(hours=25),))
+    assert _empty_car_plan(stale, NOW).action is ReminderAction.SEND
+
+
+def test_a_recent_mark_inside_a_block_in_progress_keeps_it_announced() -> None:
+    recent = smart_memory(reminded_starts=(NOW - timedelta(hours=10),))
+    assert _empty_car_plan(recent, NOW).action is ReminderAction.SKIP
+
+
+def test_a_plug_in_forgets_the_blocks_handled() -> None:
+    memory = smart_memory(reminded_starts=(NOW,), pending_reminders=(NOW,), missed_reminders=1)
+    assert settle(memory, True, NOW).reminded_starts == ()

@@ -195,44 +195,46 @@ It announces only blocks it would charge in. Times are read in `TZ`:
 
 - a block that starts before noon is announced on the evening before, at `REMINDERS_EVENING_TIME`;
 - a block that starts at or after noon is announced `REMINDERS_LEAD_HOURS` before it starts;
-- a block that has already started is announced at once, telling you to plug in now. A nearly
-  empty car that urgency lets accept any price has such a block all the time;
-- no reminder is sent in the quiet hours. A block whose time falls in them is announced at their end,
-  if it hasn't ended by then.
+- a block that has already started is announced at once, telling you to plug in now. A nearly empty
+  car that urgency lets accept any price has such a block all the time;
+- no reminder is sent in the quiet hours. A block whose time falls in them is announced at their
+  end, if it hasn't ended by then.
 
-Each block is announced once. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local day, and it defaults
-to 2 for a reason: a block starting in the afternoon is announced in the morning, and the night's
-block is announced the evening before. With one reminder a day, the morning reminder would use the day's
-allowance and the night block would never be announced. A block that goes over the cap is not
-announced, and is not announced later either.
+Each block is announced once. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local day, and it
+defaults to 2 for a reason: a block starting in the afternoon is announced in the morning, and the
+night's block is announced the evening before. With one reminder a day, the morning reminder would
+use the day's allowance and the night block would never be announced. A block that goes over the cap
+is not announced, and is not announced later either.
 
 A reminder is missed if the car is still unplugged when its block begins, or, for a block that had
-already started, `REMINDERS_LEAD_HOURS` after the reminder.
-After `REMINDERS_AUTO_MUTE_AFTER` misses since the car was last plugged in, reminders stop until it is
-plugged in at your charger. A plug-in at a public charger doesn't count, since evcc can't see it.
+already started, `REMINDERS_LEAD_HOURS` after the reminder. After `REMINDERS_AUTO_MUTE_AFTER` misses
+since the car was last plugged in, reminders stop until it is plugged in at your charger. A plug-in
+at a public charger doesn't count, since evcc can't see it.
 
-If sending fails, the tool tries again at its next check, for as long as the block is still ahead
-and still worth charging in.
+If sending fails, the tool tries again at its next check, for as long as the block hasn't ended and
+is still worth charging in. A block still under way a day after its reminder is announced again, and
+plugging the car in starts the reminders afresh.
 
 The message gives the time to plug in by (or "now"), the charge level now, the level the car is
 expected to reach in the cheap hours of the forecast, the target, and the average price of the hours
-it would charge in, in your tariff's currency. It says "expected", since prices are forecasts. evcc reports Off while the car is
-unplugged, so the reminder assumes the mode the charging point had just before the car was unplugged.
-In a dry run the message says that the car will not charge in the block because of this tool.
+it would charge in, in your tariff's currency. It says "expected", since prices are forecasts. evcc
+reports Off while the car is unplugged, so the reminder assumes the mode the charging point had just
+before the car was unplugged. In a dry run the message says that the car will not charge in the
+block because of this tool.
 
 ## Day to day
 
 - **To take over yourself**, change the price limit in evcc. The tool leaves it alone until you
   remove the limit or unplug the car; then it takes over again within a minute. A charging plan or
   another mode also takes precedence while active.
-- **To stop it setting a limit at all**, switch the charging point to another mode, set
-  `DRY_RUN: "true"`, or stop the container. To stop only the reminders, remove `REMINDERS_URL`. Removing the limit is not enough: that hands control
-  back, and it sets a new one within a minute.
-- **evcc's minimum charge level** still works: below it evcc charges at full power at any price,
-  up to that level, and then hands back to the price limit. As a safety net for when this tool
-  isn't running, set it below `URGENCY_FLOOR`. If your car's charge level is often unknown to
-  evcc, leave it at 0%: evcc then charges that share of the battery on every plug-in, whatever the
-  price. `HEARTBEAT_URL` is the other way to notice the tool has stopped.
+- **To stop it setting a limit at all**, switch the charging point to another mode, set `DRY_RUN:
+  "true"`, or stop the container. To stop only the reminders, remove `REMINDERS_URL`. Removing the
+  limit is not enough: that hands control back, and it sets a new one within a minute.
+- **evcc's minimum charge level** still works: below it evcc charges at full power at any price, up
+  to that level, and then hands back to the price limit. As a safety net for when this tool isn't
+  running, set it below `URGENCY_FLOOR`. If your car's charge level is often unknown to evcc, leave
+  it at 0%: evcc then charges that share of the battery on every plug-in, whatever the price.
+  `HEARTBEAT_URL` is the other way to notice the tool has stopped.
 
 ## Updating and removing
 
