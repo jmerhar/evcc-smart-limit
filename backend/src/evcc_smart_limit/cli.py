@@ -60,13 +60,22 @@ def _controller(settings: Settings, client: httpx2.AsyncClient, **kwargs: object
     return Controller(evcc, settings.loadpoint, settings.parameters(), settings.data_dir, **kwargs)
 
 
+def _apprise_accepts(url: str) -> bool:
+    """Whether Apprise recognises ``url`` as a destination it can send to."""
+    import apprise
+
+    return bool(apprise.Apprise().add(url))
+
+
 def _reminder_kwargs(settings: Settings) -> dict[str, object]:
     """The reminder settings and the notifier for the controller, empty when no URL is set."""
     reminders = settings.reminder_parameters()
     if reminders is None or settings.reminders_url is None:
         return {}
-    if os.environ.get("TZ") is None:
-        logger.warning("TZ is not set, so reminder times are in UTC; set TZ to your time zone")
+    if str(reminders.zone) == "UTC":
+        logger.warning("reminder times are in UTC; set TZ if that is not your time zone")
+    if not _apprise_accepts(settings.reminders_url):
+        logger.error("REMINDERS_URL is not a URL Apprise can send to; no reminder will arrive")
     sender = AppriseSender()
     url = settings.reminders_url
 

@@ -111,6 +111,7 @@ class Evcc:
                 session_kwh=float(session_wh) / 1000 if session_wh is not None else None,
                 charging=bool(lp.get("charging")),
                 currency=state.get("currency") or None,
+                vehicle=lp.get("vehicleName") or None,
             )
         except (KeyError, IndexError) as error:
             raise EvccError(f"evcc has no charging point {number}") from error

@@ -191,36 +191,50 @@ With `REMINDERS_URL` set, the tool sends a notification while the car is unplugg
 cheap hours is coming, so you can plug in for it. It needs a notification service that Apprise
 supports, such as ntfy, Telegram or email.
 
-It announces only blocks it would charge in. Times are read in `TZ`:
+Reminders need evcc to keep reading the car's charge level while it is unplugged, which it does
+only for the charging point's **default vehicle** with the charge level's **poll mode "always"**
+(both in the charging point's settings). Without that, evcc reports no charge level for an unplugged
+car, and the log shows `reminder plan: skip: charge level unknown`. A poll interval of an hour is
+enough.
 
-- a block that starts before noon is announced on the evening before, at `REMINDERS_EVENING_TIME`;
-- a block that starts at or after noon is announced `REMINDERS_LEAD_HOURS` before it starts;
-- a block that has already started is announced at once, telling you to plug in now. A nearly empty
-  car that urgency lets accept any price has such a block all the time;
-- no reminder is sent in the quiet hours. A block whose time falls in them is announced at their
-  end, if it hasn't ended by then.
+What counts as a block: the hours the car would charge in if it were plugged in now, at the price
+limit the tool would set. Cheap hours up to an hour apart belong to one block, since one plug-in
+covers them all. The car is assumed to charge in the mode evcc shows while it is unplugged, which
+with a default vehicle is that vehicle's mode, and reminders are sent only for Smart: switching the
+charging point to Off stops them. Without a default vehicle, when evcc shows Off, the mode just
+before the car was unplugged counts.
 
-Each block is announced once. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local day, and it
-defaults to 2 for a reason: a block starting in the afternoon is announced in the morning, and the
-night's block is announced the evening before. With one reminder a day, the morning reminder would
-use the day's allowance and the night block would never be announced. A block that goes over the cap
-is not announced, and is not announced later either.
+When a reminder is sent (times in `TZ`, checked every 15 minutes, so a reminder can come up to 15
+minutes late):
 
-A reminder is missed if the car is still unplugged when its block begins, or, for a block that had
-already started, `REMINDERS_LEAD_HOURS` after the reminder. After `REMINDERS_AUTO_MUTE_AFTER` misses
-since the car was last plugged in, reminders stop until it is plugged in at your charger. A plug-in
-at a public charger doesn't count, since evcc can't see it.
+- for a block that starts before noon, on the evening before, at `REMINDERS_EVENING_TIME`;
+- for a block that starts at or after noon, `REMINDERS_LEAD_HOURS` before it starts;
+- for a block that has already started, at once, telling you to plug in now. A nearly empty car
+  that urgency lets accept any price has such a block all the time, and gets this reminder once a
+  day;
+- never in the quiet hours. A reminder due in them waits for their end, if the block hasn't ended
+  by then.
 
-If sending fails, the tool tries again at its next check, for as long as the block hasn't ended and
-is still worth charging in. A block still under way a day after its reminder is announced again, and
-plugging the car in starts the reminders afresh.
+One reminder is outstanding at a time: after a reminder, none is sent until you plug in or the
+block starts (for a block already under way, until `REMINDERS_LEAD_HOURS` have passed). So a late
+evening block and the night's block after it share one reminder, for the first: once plugged in, the
+car charges in both. A block is
+announced once, even as its start and end move with the charge level and the prices, and a short
+plug-in doesn't make it announced again. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local
+day, and defaults to 2 so that an afternoon block (announced in the morning) and the night's block
+(announced in the evening) both get one. A block that goes over the cap is not announced, and is not
+announced later either.
+
+A reminder is missed if the car is still unplugged when the outstanding time is over. After
+`REMINDERS_AUTO_MUTE_AFTER` misses since the car was last plugged in, reminders stop until it is
+plugged in at your charger. A plug-in at a public charger doesn't count, since evcc can't see it. If
+sending fails, the tool tries again at its next check, for as long as the block is still worth
+charging in.
 
 The message gives the time to plug in by (or "now"), the charge level now, the level the car is
 expected to reach in the cheap hours of the forecast, the target, and the average price of the hours
-it would charge in, in your tariff's currency. It says "expected", since prices are forecasts. evcc
-reports Off while the car is unplugged, so the reminder assumes the mode the charging point had just
-before the car was unplugged. In a dry run the message says that the car will not charge in the
-block because of this tool.
+it would charge in, in your tariff's currency. It says "expected", since prices are forecasts. In a
+dry run the message says that the car will not charge in the block because of this tool.
 
 ## Day to day
 
@@ -261,6 +275,11 @@ block because of this tool.
 | `reminders muted: N missed …` | Not an error. Reminders stopped after `REMINDERS_AUTO_MUTE_AFTER` missed ones, and resume when the car is plugged in at your charger. |
 | `reminder plan: …` | Not an error. What the reminders are doing while the car is unplugged (waiting, skipping and why, or sending), logged when it changes. |
 | `reminder not sent; trying again at the next check` | The notification service refused the message or can't be reached. Check `REMINDERS_URL` and that the service is up. |
+| `reminder could not be sent` | The notification service failed with an error; the traceback says which. It is tried again at the next check. |
+| `reminder took over 60s to send and may still arrive` | The notification service is slow. The reminder counts as sent, so it isn't repeated if it does arrive late. |
+| `REMINDERS_URL is not a URL Apprise can send to` | At start: Apprise does not recognise the URL, so no reminder will arrive. Check it against [Apprise's URL formats](https://github.com/caronc/apprise/wiki). |
+| `reminder not sent: the memory file cannot be saved …` | The data volume is full or not writable. Nothing is sent until the tool can record the reminder, so it can't repeat one. |
+| `block from … not announced: the day's reminders are used up` | Not an error. `REMINDERS_MAX_PER_DAY` reminders went out today, so this block is passed over. |
 | `… no forecast slot at or below it` | Not an error: no price in the forecast is low enough yet, so the car waits. If it waits too long after a price rise, turn on urgency. |
 
 To see a single decision without waiting or changing anything:
@@ -315,7 +334,11 @@ Reports from other setups are welcome: open an issue from the
 ```sh
 make install   # virtualenv with the test tools
 make check     # lint and the test suite with coverage, as CI runs them
+make simulate  # plug-in reminders over the whole price history in the fixtures (a few minutes)
 ```
+
+The tests run plug-in reminders over a few weeks of Frank Energie's published prices, kept in
+`backend/tests/fixtures/`; `make simulate` runs them over the whole history there.
 
 ## Licence
 

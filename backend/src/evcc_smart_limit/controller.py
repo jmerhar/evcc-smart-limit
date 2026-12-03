@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -41,6 +42,10 @@ INTERVAL_SECONDS = 900
 #: Seconds between looks at the charging point, short enough to notice a quick unplug and replug
 #: or a changed limit, while the prices are read only once per decision.
 LOOK_SECONDS = 60
+
+#: Seconds a reminder may take to send before it counts as failed, so a hung notification service
+#: cannot hold up the checks and the heartbeat.
+NOTIFY_TIMEOUT_SECONDS = 60
 
 #: The service's own log, in the data volume (rotated by size).
 LOG_FILE = "evcc-smart-limit.log"
@@ -256,23 +261,23 @@ class Controller:
     async def _reminder(self, reading: _Reading, decision: Decision, now: datetime) -> Decision:
         """Announce the block that is due, if one is, and remember what was announced.
 
-        The memory changes only when the message was accepted, so a failed send is tried again at
-        the next cycle. A block passed over for the day's limit is remembered, so it is not
-        announced late.
+        The reminder is recorded in the memory file before it is sent, so a memory that cannot be
+        saved stops the send rather than repeating it. If the send fails, the cycle saves the memory
+        without the record, and the next cycle tries again. A block passed over for the day's limit
+        is remembered, so it is not announced late.
         """
         assert self._reminders is not None and self._notify is not None
         assert reading.window is not None
+        zone = self._reminders.zone
         plan = plan_reminder(
             reading.lp, reading.window, decision.memory, self._params, self._reminders, now
         )
         if plan.action is ReminderAction.DROP and plan.announcement:
             logger.info(
                 "block from %s not announced: the day's reminders are used up",
-                plan.announcement.start.isoformat(timespec="minutes"),
+                plan.announcement.start.astimezone(zone).isoformat(timespec="minutes"),
             )
-            return replace(
-                decision, memory=record_dropped(decision.memory, plan.announcement.start, now)
-            )
+            return replace(decision, memory=record_dropped(decision.memory, plan.announcement, now))
         # Keyed by the block's local day rather than the wording, so a start and due time that move
         # with the charge level, or with the window for a block in progress, are logged once.
         block = plan.announcement
@@ -281,16 +286,29 @@ class Controller:
         elif block.start <= now:
             key = "in progress"
         else:
-            key = block.start.astimezone(self._reminders.zone).date().isoformat()
+            key = block.start.astimezone(zone).date().isoformat()
         note = f"{plan.action.value}: {key}"
         if note != self._reminder_note:
             logger.info("reminder plan: %s: %s", plan.action.value, plan.reason)
             self._reminder_note = note
         if plan.action is not ReminderAction.SEND or plan.announcement is None:
             return decision
+        sent_memory = record_sent(decision.memory, plan.announcement, now, self._reminders)
+        try:
+            memory_store.save(self._memory_path, sent_memory, self._loadpoint)
+        except OSError as error:
+            logger.error("reminder not sent: the memory file cannot be saved (%s)", error)
+            return decision
         title, body = reminder_text(plan.announcement, now, self._reminders, self._params.dry_run)
         try:
-            sent = await self._notify(title, body)
+            sent = await asyncio.wait_for(self._notify(title, body), NOTIFY_TIMEOUT_SECONDS)
+        except TimeoutError:
+            # The send carries on in its own thread and may still arrive, so it stays recorded
+            # rather than being sent again.
+            logger.warning(
+                "reminder took over %ds to send and may still arrive", NOTIFY_TIMEOUT_SECONDS
+            )
+            return replace(decision, memory=sent_memory)
         except Exception:  # a notifier must never stop the decision loop
             logger.exception("reminder could not be sent")
             sent = False
@@ -298,8 +316,7 @@ class Controller:
             logger.warning("reminder not sent; trying again at the next check")
             return decision
         logger.info("reminder sent: %s", body)
-        memory = record_sent(decision.memory, plan.announcement.start, now, self._reminders)
-        return replace(decision, memory=memory)
+        return replace(decision, memory=sent_memory)
 
     def _write_status(self, action: str) -> None:
         """Record a look or decision that reached evcc, for the health probe."""

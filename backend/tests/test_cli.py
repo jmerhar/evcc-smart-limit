@@ -306,7 +306,7 @@ def test_reminders_warn_when_tz_is_not_set(
     monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
     monkeypatch.delenv("TZ", raising=False)
     cli._reminder_kwargs(Settings())
-    assert "TZ is not set" in caplog.text
+    assert "reminder times are in UTC" in caplog.text
 
 
 def test_auto_mute_defaults_to_two_missed_reminders(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -336,3 +336,22 @@ def test_the_evening_time_check_applies_only_when_reminders_are_on(
     monkeypatch.delenv("REMINDERS_URL", raising=False)
     monkeypatch.setenv("REMINDERS_EVENING_TIME", "23:00")
     assert Settings().reminders_evening_time == time(23)
+
+
+def test_a_reminder_url_apprise_cannot_use_is_reported_at_start(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "notaurl")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    cli._reminder_kwargs(Settings())
+    assert "REMINDERS_URL is not a URL Apprise can send to" in caplog.text
+
+
+def test_a_reminder_url_apprise_can_use_is_not_reported(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    cli._reminder_kwargs(Settings())
+    assert "REMINDERS_URL" not in caplog.text
+    assert "reminder times are in UTC" not in caplog.text

@@ -54,6 +54,8 @@ class Loadpoint:
     charging: bool = False
     #: The tariff's currency, as an ISO 4217 code, from evcc; None when evcc does not report one.
     currency: str | None = None
+    #: The vehicle evcc has on the charging point, even while unplugged when it is the default one.
+    vehicle: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,11 +102,11 @@ class Memory:
     last_mode: str | None = None
     last_charging: bool | None = None
     last_seen_limit: float | None = None
-    #: The charging point's mode while the vehicle was last connected. Evcc reports Off once the
-    #: vehicle is unplugged, so this is what a window reminder assumes the car would be charged in.
+    #: The charging point's mode while the vehicle was last connected. A reminder uses it when evcc
+    #: shows Off while the vehicle is unplugged.
     last_connected_mode: str | None = None
-    #: The starts of the windows announced or passed over, for as long as they are ahead.
-    reminded_starts: tuple[datetime, ...] = ()
+    #: The spans of the blocks announced or passed over, as (start, end), until they end.
+    reminded_blocks: tuple[tuple[datetime, datetime], ...] = ()
     #: The local day of the reminders sent, and how many were sent on it.
     reminders_day: str | None = None
     reminders_sent: int = 0

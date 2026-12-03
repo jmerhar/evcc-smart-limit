@@ -48,6 +48,23 @@ NIGHT_BLOCK = list(range(52, 68))
 UNPLUGGED = {"connected": False, "mode": "off", "soc": 80.0, "currency": "EUR"}
 
 
+#: The span of the night block, 02:00 to 06:00 local.
+NIGHT_SPAN = (NIGHT, NIGHT + timedelta(hours=4))
+
+
+def block(start: datetime, end: datetime | None = None) -> Announcement:
+    """An announcement of a four-hour block from ``start``, for the memory functions."""
+    return Announcement(
+        start=start,
+        end=end or start + timedelta(hours=4),
+        price=0.1,
+        soc=80.0,
+        expected_soc=100.0,
+        target=100.0,
+        currency="EUR",
+    )
+
+
 def smart_memory(**overrides: object) -> Memory:
     """A memory of a car last plugged in Smart mode."""
     return Memory(last_connected_mode="smart", **overrides)  # type: ignore[arg-type]
@@ -112,16 +129,25 @@ def test_the_evening_rule_holds_across_the_spring_change() -> None:
 # --- cheap windows ------------------------------------------------------------------------------
 
 
-def test_cheap_blocks_group_consecutive_slots_and_keep_the_one_in_progress() -> None:
-    window = slots(NOW, [0.10, 0.10, 0.50, 0.10])
+def test_cheap_blocks_join_slots_up_to_an_hour_apart_and_keep_the_one_in_progress() -> None:
+    # Cheap, one dearer quarter (joined), cheap, then more than an hour dearer (split), cheap.
+    window = slots(NOW, [0.10, 0.50, 0.10] + [0.50] * 5 + [0.10])
     groups = cheap_blocks(window, 0.20, NOW + timedelta(minutes=1))
-    assert [g.start for g in groups] == [NOW, NOW + 3 * QUARTER]
+    assert [(g.start, g.end) for g in groups] == [
+        (NOW, NOW + 3 * QUARTER),
+        (NOW + 8 * QUARTER, NOW + 9 * QUARTER),
+    ]
+
+
+def test_cheap_slots_exactly_an_hour_apart_are_one_block() -> None:
+    window = slots(NOW, [0.10] + [0.50] * 4 + [0.10])
+    assert len(cheap_blocks(window, 0.20, NOW)) == 1
 
 
 def test_cheap_blocks_leave_out_a_block_that_has_ended() -> None:
-    window = slots(NOW, [0.10, 0.50, 0.10])
+    window = slots(NOW, [0.10] + [0.50] * 5 + [0.10])
     groups = cheap_blocks(window, 0.20, NOW + QUARTER)
-    assert [g.start for g in groups] == [NOW + 2 * QUARTER]
+    assert [g.start for g in groups] == [NOW + 6 * QUARTER]
 
 
 def test_a_window_price_is_the_average_weighted_by_length() -> None:
@@ -151,6 +177,7 @@ def test_a_car_never_seen_plugged_in_gets_no_reminder() -> None:
 
 
 def test_a_charging_point_not_in_smart_mode_when_the_car_left_gets_no_reminder() -> None:
+    # evcc shows Off while unplugged, so the mode from the last connection counts.
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         forecast(NIGHT_BLOCK),
@@ -160,7 +187,44 @@ def test_a_charging_point_not_in_smart_mode_when_the_car_left_gets_no_reminder()
         NOW,
     )
     assert plan.action is ReminderAction.SKIP
-    assert "was in now" in plan.reason
+    assert plan.reason == "the next plug-in would charge in now"
+
+
+def test_the_mode_evcc_shows_while_unplugged_counts_unless_it_is_off() -> None:
+    # With a default vehicle, evcc shows its mode while unplugged; the next plug-in uses it.
+    plan = plan_reminder(
+        loadpoint(**{**UNPLUGGED, "mode": "smart"}),
+        forecast(NIGHT_BLOCK),
+        Memory(last_connected_mode="now"),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.action is ReminderAction.WAIT
+
+
+def test_a_mode_shown_while_unplugged_needs_no_plug_in_first() -> None:
+    plan = plan_reminder(
+        loadpoint(**{**UNPLUGGED, "mode": "smart"}),
+        forecast(NIGHT_BLOCK),
+        Memory(),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.action is ReminderAction.WAIT
+
+
+def test_another_mode_shown_while_unplugged_stops_reminders() -> None:
+    plan = plan_reminder(
+        loadpoint(**{**UNPLUGGED, "mode": "pv"}),
+        forecast(NIGHT_BLOCK),
+        smart_memory(),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.reason == "the next plug-in would charge in pv"
 
 
 def test_a_decision_that_gives_no_limit_gets_no_reminder() -> None:
@@ -340,21 +404,27 @@ def test_an_empty_car_that_accepts_any_price_is_reminded_to_plug_in_now() -> Non
 
 def test_a_block_in_progress_is_not_announced_again_as_it_goes_on() -> None:
     # The block's start moves later as old prices leave the window, but the mark stays inside it.
-    sent = record_sent(smart_memory(), NOW + timedelta(hours=2), IN_DAY_BLOCK, reminder_params())
+    sent = record_sent(
+        smart_memory(), block(NOW + timedelta(hours=2)), IN_DAY_BLOCK, reminder_params()
+    )
     later = IN_DAY_BLOCK + timedelta(minutes=45)
     # The window begins a quarter before the mark, so the block's start is not the mark itself.
     window = Window(
         (), tuple(slots(NOW + timedelta(hours=2, minutes=15), [0.10] * 7 + [0.30] * 90))
     )
+    # Without the outstanding reminder, so that only the remembered span keeps it quiet.
+    answered = replace(sent, pending_reminders=())
     plan = plan_reminder(
-        loadpoint(**NEARLY_FULL), window, sent, Parameters(), reminder_params(), later
+        loadpoint(**NEARLY_FULL), window, answered, Parameters(), reminder_params(), later
     )
     assert plan.action is ReminderAction.SKIP
     assert plan.reason == "no new cheap block ahead"
 
 
 def test_a_reminder_for_a_block_in_progress_is_missed_only_after_the_lead_time() -> None:
-    sent = record_sent(smart_memory(), NOW + timedelta(hours=2), IN_DAY_BLOCK, reminder_params())
+    sent = record_sent(
+        smart_memory(), block(NOW + timedelta(hours=2)), IN_DAY_BLOCK, reminder_params()
+    )
     assert sent.pending_reminders == (IN_DAY_BLOCK + timedelta(hours=3),)
     soon = settle(sent, False, IN_DAY_BLOCK + timedelta(hours=1))
     assert soon.missed_reminders == 0
@@ -371,7 +441,7 @@ def test_an_announced_window_is_not_announced_again() -> None:
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         forecast(NIGHT_BLOCK),
-        smart_memory(reminded_starts=(NIGHT,)),
+        smart_memory(reminded_blocks=(NIGHT_SPAN,)),
         Parameters(),
         reminder_params(),
         datetime(2026, 11, 15, 17, 0, tzinfo=UTC),
@@ -406,28 +476,22 @@ def test_the_day_limit_counts_only_reminders_sent_today() -> None:
     assert plan.action is ReminderAction.SEND
 
 
-def test_an_earlier_window_is_announced_before_a_later_one() -> None:
-    # A second cheap block from 09:00 local, seven hours after the first: it is later, so it waits.
+def test_a_later_block_waits_while_the_reminder_for_an_earlier_one_is_outstanding() -> None:
+    # A second cheap block from 09:00 local, three hours after the night block ends.
     later = list(range(80, 96))
     window = forecast(sorted(NIGHT_BLOCK + later))
     now = datetime(2026, 11, 15, 17, 0, tzinfo=UTC)
     first = plan_reminder(
-        loadpoint(**UNPLUGGED),
-        window,
-        smart_memory(),
-        Parameters(),
-        reminder_params(max_per_day=1),
-        now,
+        loadpoint(**UNPLUGGED), window, smart_memory(), Parameters(), reminder_params(), now
     )
     assert first.announcement is not None and first.announcement.start == NIGHT
 
-    capped = reminder_params(max_per_day=1)
-    sent = record_sent(smart_memory(), NIGHT, now, capped)
-    second = plan_reminder(loadpoint(**UNPLUGGED), window, sent, Parameters(), capped, now)
-    # With one reminder a day, the later window cannot be sent, so it is passed over.
-    assert second.action is ReminderAction.DROP
-    assert second.announcement is not None
-    assert second.announcement.start == NIGHT + timedelta(hours=7)
+    sent = record_sent(smart_memory(), first.announcement, now, reminder_params())
+    second = plan_reminder(
+        loadpoint(**UNPLUGGED), window, sent, Parameters(), reminder_params(), now
+    )
+    assert second.action is ReminderAction.SKIP
+    assert second.reason == "the last reminder is still waiting for a plug-in"
 
 
 def test_a_later_window_waits_while_an_earlier_one_is_not_yet_due() -> None:
@@ -444,21 +508,21 @@ def test_a_later_window_waits_while_an_earlier_one_is_not_yet_due() -> None:
 
 
 def test_sent_reminders_are_counted_per_local_day() -> None:
-    memory = record_sent(Memory(), NIGHT, NOW, reminder_params())
-    assert (memory.reminded_starts, memory.reminders_day, memory.reminders_sent) == (
-        (NIGHT,),
+    memory = record_sent(Memory(), block(NIGHT), NOW, reminder_params())
+    assert (memory.reminded_blocks, memory.reminders_day, memory.reminders_sent) == (
+        (NIGHT_SPAN,),
         "2026-11-15",
         1,
     )
-    again = record_sent(memory, NIGHT + timedelta(hours=8), NOW, reminder_params())
+    again = record_sent(memory, block(NIGHT + timedelta(hours=8)), NOW, reminder_params())
     assert again.reminders_sent == 2
-    next_day = record_sent(again, NIGHT, NOW + timedelta(days=1), reminder_params())
+    next_day = record_sent(again, block(NIGHT), NOW + timedelta(days=1), reminder_params())
     assert (next_day.reminders_day, next_day.reminders_sent) == ("2026-11-16", 1)
 
 
 def test_a_dropped_window_is_remembered_without_counting_an_reminder() -> None:
-    memory = record_dropped(Memory(reminders_day="2026-11-15", reminders_sent=1), NIGHT, NOW)
-    assert memory.reminded_starts == (NIGHT,)
+    memory = record_dropped(Memory(reminders_day="2026-11-15", reminders_sent=1), block(NIGHT), NOW)
+    assert memory.reminded_blocks == (NIGHT_SPAN,)
     assert memory.reminders_sent == 1
 
 
@@ -480,6 +544,7 @@ def _announcement(
 ) -> Announcement:
     return Announcement(
         start=start,
+        end=start + timedelta(hours=4),
         price=price,
         soc=48.0,
         expected_soc=63.6,
@@ -514,9 +579,15 @@ def test_a_message_in_another_currency_writes_the_code() -> None:
 
 
 def test_a_message_for_a_block_today() -> None:
+    start = datetime(2026, 11, 15, 16, 0, tzinfo=UTC)
+    _, body = reminder_text(_announcement(start), NOW, reminder_params())
+    assert body.startswith("Cheap charging hours today from 17:00.")
+
+
+def test_a_message_for_a_block_this_evening_says_tonight() -> None:
     start = datetime(2026, 11, 15, 17, 0, tzinfo=UTC)
     _, body = reminder_text(_announcement(start), NOW, reminder_params())
-    assert body.startswith("Cheap charging hours today from 18:00.")
+    assert body.startswith("Cheap charging hours tonight from 18:00.")
 
 
 def test_a_message_for_a_daytime_block_tomorrow() -> None:
@@ -542,13 +613,13 @@ def test_a_dry_run_message_says_the_car_will_not_charge() -> None:
 def test_the_sent_reminder_is_recorded_on_the_local_day() -> None:
     # 00:30 local on the 16th is the 15th in UTC; the count belongs to the local day.
     memory = record_sent(
-        Memory(), NIGHT, datetime(2026, 11, 15, 23, 30, tzinfo=UTC), reminder_params()
+        Memory(), block(NIGHT), datetime(2026, 11, 15, 23, 30, tzinfo=UTC), reminder_params()
     )
     assert memory.reminders_day == "2026-11-16"
 
 
 def test_a_sent_reminder_whose_window_begins_unplugged_is_missed() -> None:
-    sent = record_sent(smart_memory(), NIGHT, NOW, reminder_params())
+    sent = record_sent(smart_memory(), block(NIGHT), NOW, reminder_params())
     before = settle(sent, False, NIGHT - timedelta(minutes=1))
     assert (before.pending_reminders, before.missed_reminders) == ((NIGHT,), 0)
     after = settle(before, False, NIGHT + timedelta(minutes=15))
@@ -556,7 +627,9 @@ def test_a_sent_reminder_whose_window_begins_unplugged_is_missed() -> None:
 
 
 def test_a_plug_in_answers_the_pending_reminders_and_clears_the_misses() -> None:
-    memory = replace(record_sent(smart_memory(), NIGHT, NOW, reminder_params()), missed_reminders=2)
+    memory = replace(
+        record_sent(smart_memory(), block(NIGHT), NOW, reminder_params()), missed_reminders=2
+    )
     plugged = settle(memory, True, NIGHT - timedelta(hours=1))
     assert (plugged.pending_reminders, plugged.missed_reminders) == ((), 0)
 
@@ -637,14 +710,28 @@ def test_a_block_starting_after_the_quiet_hours_waits_for_their_end() -> None:
     assert plan.due == datetime(2026, 11, 16, 6, 0, tzinfo=UTC)
 
 
-def test_an_earlier_block_is_announced_after_a_later_one_was() -> None:
-    # The block at 22:00 local on the 15th is earlier than the one already announced for the
-    # night, and still ahead, so it is due now.
+def test_a_block_that_grows_earlier_after_it_was_announced_is_not_announced_again() -> None:
+    # The night block now starts at 22:00 local, joined to the 02:00 block already announced.
     window = forecast(sorted(list(range(36, 52)) + NIGHT_BLOCK))
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         window,
-        smart_memory(reminded_starts=(NIGHT,)),
+        smart_memory(reminded_blocks=(NIGHT_SPAN,)),
+        Parameters(),
+        reminder_params(),
+        datetime(2026, 11, 15, 19, 0, tzinfo=UTC),
+    )
+    assert plan.action is ReminderAction.SKIP
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_an_earlier_separate_block_is_announced_after_a_later_one_was() -> None:
+    # 22:00 to midnight local, two hours before the announced night block: a block of its own.
+    window = forecast(sorted(list(range(36, 44)) + NIGHT_BLOCK))
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        window,
+        smart_memory(reminded_blocks=(NIGHT_SPAN,)),
         Parameters(),
         reminder_params(),
         datetime(2026, 11, 15, 19, 0, tzinfo=UTC),
@@ -709,7 +796,7 @@ def test_a_daytime_block_and_the_night_block_both_get_an_reminder_with_two_a_day
     assert first.action is ReminderAction.SEND
     assert first.announcement is not None and first.announcement.start == daytime
 
-    sent = record_sent(smart_memory(), daytime, NOW, reminder_params())
+    sent = record_sent(smart_memory(), block(daytime), NOW, reminder_params())
     evening = datetime(2026, 11, 15, 17, 0, tzinfo=UTC)
     second = plan_reminder(
         loadpoint(**UNPLUGGED), window, sent, Parameters(), reminder_params(), evening
@@ -751,17 +838,161 @@ def _empty_car_plan(memory: Memory, now: datetime):  # noqa: ANN202
     )
 
 
-def test_an_old_mark_inside_a_block_in_progress_does_not_silence_it() -> None:
-    # A mark left more than a day ago, inside the block, without any later reminder to prune it.
-    stale = smart_memory(reminded_starts=(NOW - timedelta(hours=25),))
-    assert _empty_car_plan(stale, NOW).action is ReminderAction.SEND
+def test_an_ended_span_inside_a_block_in_progress_does_not_silence_it() -> None:
+    # A span remembered a day ago that has since ended, inside the empty car's long block.
+    ended = smart_memory(reminded_blocks=((NOW - timedelta(hours=25), NOW - timedelta(hours=1)),))
+    assert _empty_car_plan(ended, NOW).action is ReminderAction.SEND
 
 
-def test_a_recent_mark_inside_a_block_in_progress_keeps_it_announced() -> None:
-    recent = smart_memory(reminded_starts=(NOW - timedelta(hours=10),))
-    assert _empty_car_plan(recent, NOW).action is ReminderAction.SKIP
+def test_a_span_still_running_inside_a_block_in_progress_keeps_it_announced() -> None:
+    running = smart_memory(
+        reminded_blocks=((NOW - timedelta(hours=10), NOW + timedelta(hours=14)),)
+    )
+    assert _empty_car_plan(running, NOW).action is ReminderAction.SKIP
 
 
-def test_a_plug_in_forgets_the_blocks_handled() -> None:
-    memory = smart_memory(reminded_starts=(NOW,), pending_reminders=(NOW,), missed_reminders=1)
-    assert settle(memory, True, NOW).reminded_starts == ()
+def test_a_plug_in_keeps_the_blocks_handled() -> None:
+    # A block announced before a short plug-in is not announced again after it.
+    memory = smart_memory(
+        reminded_blocks=((NOW, NOW + timedelta(hours=1)),),
+        pending_reminders=(NOW,),
+        missed_reminders=1,
+    )
+    settled = settle(memory, True, NOW)
+    assert settled.reminded_blocks == ((NOW, NOW + timedelta(hours=1)),)
+    assert (settled.pending_reminders, settled.missed_reminders) == ((), 0)
+
+
+def test_a_dropped_block_whose_start_moves_is_not_announced_later() -> None:
+    dropped = record_dropped(smart_memory(), block(NIGHT), NOW)
+    window = forecast(sorted([51, *NIGHT_BLOCK]))  # the block now starts a quarter earlier
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED), window, dropped, Parameters(), reminder_params(), NOW
+    )
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_settling_counts_every_deadline_that_passed() -> None:
+    memory = smart_memory(pending_reminders=(NIGHT - QUARTER, NIGHT))
+    settled = settle(memory, False, NIGHT)
+    assert (settled.pending_reminders, settled.missed_reminders) == ((), 2)
+
+
+def test_the_threshold_uses_the_configured_capacity() -> None:
+    # evcc knows no capacity; CAPACITY_KWH says 100 kWh, so 3 kWh to go is under 5%.
+    plan = plan_reminder(
+        loadpoint(**{**UNPLUGGED, "soc": 97.0, "capacity_kwh": None}),
+        forecast(NIGHT_BLOCK),
+        smart_memory(),
+        Parameters(capacity_kwh=100.0),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.reason == "needs less than 5% of the battery"
+
+
+def test_a_block_starting_at_dawn_is_tomorrow() -> None:
+    start = datetime(2026, 11, 16, 5, 0, tzinfo=UTC)  # 06:00 local
+    _, body = reminder_text(_announcement(start), NOW, reminder_params())
+    assert body.startswith("Cheap charging hours tomorrow from 06:00.")
+
+
+def test_a_block_still_in_progress_a_day_later_is_announced_again() -> None:
+    # Two days of forecast, all of it accepted: the reminder covers the block for a day only.
+    past = tuple(slots(NOW - timedelta(days=1), [0.20] * 96))
+    future = tuple(slots(NOW, [0.45] * 192))
+    window = Window(past, future)
+    empty = loadpoint(**{**UNPLUGGED, "soc": 2.0})
+    params = Parameters(urgency_start=50, urgency_floor=20)
+    first = plan_reminder(empty, window, smart_memory(), params, reminder_params(), NOW)
+    assert first.action is ReminderAction.SEND and first.announcement is not None
+    sent = replace(
+        record_sent(smart_memory(), first.announcement, NOW, reminder_params()),
+        pending_reminders=(),
+    )
+    soon = plan_reminder(empty, window, sent, params, reminder_params(), NOW + timedelta(hours=23))
+    assert soon.action is ReminderAction.SKIP
+    later = plan_reminder(empty, window, sent, params, reminder_params(), NOW + timedelta(hours=25))
+    assert later.action is ReminderAction.SEND
+
+
+def test_an_announced_block_that_grows_past_its_remembered_end_is_not_announced_again() -> None:
+    # Announced as 15:00-17:00 local; it has begun, outgrown that span, and still runs at 17:15.
+    announced = smart_memory(
+        reminded_blocks=((NOW + timedelta(hours=2), NOW + timedelta(hours=4)),)
+    )
+    prices = [0.30] * 144
+    prices[6:20] = [0.10] * 14  # 14:30 to 18:00 local
+    window = Window((), tuple(slots(NOW, prices)))
+    plan = plan_reminder(
+        loadpoint(**NEARLY_FULL),
+        window,
+        announced,
+        Parameters(),
+        reminder_params(),
+        NOW + timedelta(hours=4, minutes=15),
+    )
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_off_with_a_default_vehicle_stops_reminders() -> None:
+    # evcc keeps the default vehicle assigned while unplugged; Off then is what the next plug-in
+    # uses.
+    plan = plan_reminder(
+        loadpoint(**{**UNPLUGGED, "vehicle": "db:1"}),
+        forecast(NIGHT_BLOCK),
+        smart_memory(),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.reason == "the next plug-in would charge in off"
+
+
+def test_off_without_a_vehicle_falls_back_to_the_last_connection() -> None:
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        forecast(NIGHT_BLOCK),
+        smart_memory(),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.action is ReminderAction.WAIT
+
+
+def test_a_block_whose_start_creeps_later_is_still_the_announced_one() -> None:
+    later = forecast(NIGHT_BLOCK[2:])  # the block now starts at 02:30
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        later,
+        smart_memory(reminded_blocks=(NIGHT_SPAN,)),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_a_block_cut_at_the_forecast_end_stays_announced_once_that_end_passes() -> None:
+    # Announced as 15:00 to the forecast's end at 01:00. With tomorrow's prices it runs to 05:00
+    # and, at a slightly lower limit, starts at 15:15. At 01:30 the remembered span has ended.
+    cut = smart_memory(reminded_blocks=((NOW + timedelta(hours=2), NOW + timedelta(hours=12)),))
+    prices = [0.30] * 144
+    prices[9:68] = [0.10] * 59
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        Window((), tuple(slots(NOW, prices))),
+        cut,
+        Parameters(),
+        reminder_params(quiet_start=time(0), quiet_end=time(0)),
+        NOW + timedelta(hours=12, minutes=30),
+    )
+    assert plan.reason == "no new cheap block ahead"
+
+
+def test_spans_are_kept_for_a_day_from_their_start() -> None:
+    old = (NOW - timedelta(hours=25), NOW - timedelta(hours=24, minutes=30))
+    ended_today = (NOW - timedelta(hours=5), NOW - timedelta(hours=1))
+    memory = record_dropped(smart_memory(reminded_blocks=(old, ended_today)), block(NIGHT), NOW)
+    assert memory.reminded_blocks == (ended_today, NIGHT_SPAN)

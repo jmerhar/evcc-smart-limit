@@ -79,7 +79,7 @@ def _reminder_fields(data: dict) -> dict[str, object]:
         "last_connected_mode": _guarded(
             lambda: _text(data, "last_connected_mode"), None, "last_connected_mode"
         ),
-        "reminded_starts": _guarded(lambda: _times(data, "reminded_starts"), (), "reminded_starts"),
+        "reminded_blocks": _guarded(lambda: _spans(data, "reminded_blocks"), (), "reminded_blocks"),
         "pending_reminders": _guarded(
             lambda: _times(data, "pending_reminders"), (), "pending_reminders"
         ),
@@ -97,6 +97,19 @@ def _times(data: dict, key: str) -> tuple[datetime, ...]:
     if not isinstance(values, list):
         raise ValueError(f"{key} is not a list")
     return tuple(_time_value(v, key) for v in values)
+
+
+def _spans(data: dict, key: str) -> tuple[tuple[datetime, datetime], ...]:
+    """A list of [start, end] time pairs, or an empty tuple when the key is absent."""
+    values = data.get(key) or []
+    if not isinstance(values, list):
+        raise ValueError(f"{key} is not a list")
+    spans = []
+    for pair in values:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError(f"{key} holds something other than a [start, end] pair")
+        spans.append((_time_value(pair[0], key), _time_value(pair[1], key)))
+    return tuple(spans)
 
 
 def _count(data: dict, key: str) -> int:
@@ -161,7 +174,7 @@ def save(path: Path, memory: Memory, loadpoint: int) -> None:
         "last_charging": memory.last_charging,
         "last_seen_limit": memory.last_seen_limit,
         "last_connected_mode": memory.last_connected_mode,
-        "reminded_starts": [s.isoformat() for s in memory.reminded_starts],
+        "reminded_blocks": [[s.isoformat(), e.isoformat()] for s, e in memory.reminded_blocks],
         "reminders_day": memory.reminders_day,
         "reminders_sent": memory.reminders_sent,
         "pending_reminders": [s.isoformat() for s in memory.pending_reminders],
