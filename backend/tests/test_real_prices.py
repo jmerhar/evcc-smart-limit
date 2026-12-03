@@ -66,7 +66,9 @@ async def test_a_car_left_plugged_in_charges_cheaply_and_stays_above_the_floor(
     result = await simulate(day(start), day(end), tmp_path, owner=Owner.ALWAYS)
     assert result.violations == []
     assert result.price_paid < 0.9 * result.average_price
-    assert result.lowest_soc >= 15
+    # Below the floor the car charges back within the urgency lookahead, at the cheapest time, so a
+    # day's driving in between can take it somewhat lower.
+    assert result.lowest_soc >= 10
     # The limit follows the charge level and the prices without being rewritten every check.
     assert result.limit_writes / result.days < 6
 
@@ -113,17 +115,19 @@ async def test_an_owner_who_never_plugs_in_is_muted_after_two_misses(tmp_path: P
     assert store.load(tmp_path / MEMORY_FILE, 1).missed_reminders == REMINDERS.auto_mute_after
 
 
-async def test_a_car_left_to_drain_is_told_to_plug_in_now_once_a_day(tmp_path: Path) -> None:
-    # Without the auto-mute, an unplugged car runs down past the urgency floor, where every price
-    # passes and the cheap hours are always under way.
+async def test_a_car_left_to_drain_is_reminded_of_the_cheapest_coming_hours_every_day(
+    tmp_path: Path,
+) -> None:
+    # Without the auto-mute, an unplugged car runs down past the urgency floor. It then waits for
+    # the cheapest hours within the lookahead, and every day brings a reminder of them.
     start, end = STRETCHES["winter peaks, hourly prices"]
     unmuted = replace(REMINDERS, auto_mute_after=0)
     result = await simulate(day(start), day(end), tmp_path, owner=Owner.NEVER, reminders=unmuted)
     assert result.violations == []
-    now = [at for at, body in result.reminders if "have started" in body]
-    assert len(now) >= 5
-    gaps = [b - a for a, b in zip(now, now[1:], strict=False)]
-    assert all(timedelta(hours=20) <= gap <= timedelta(hours=27) for gap in gaps)
+    times = [at for at, _ in result.reminders]
+    assert len(times) >= 14
+    gaps = [b - a for a, b in zip(times, times[1:], strict=False)]
+    assert max(gaps) <= timedelta(hours=27)
 
 
 @pytest.mark.skipif(not os.environ.get("REAL_PRICES_FULL"), reason="set REAL_PRICES_FULL=1")
@@ -131,5 +135,8 @@ async def test_a_car_left_to_drain_is_told_to_plug_in_now_once_a_day(tmp_path: P
 async def test_the_whole_price_history(owner: Owner, tmp_path: Path) -> None:
     result = await simulate(day("2023-06-06"), day("2026-12-03"), tmp_path, owner=owner)
     assert result.violations == []
-    assert result.lowest_soc >= 10
+    # Over years, an owner who plugs in only when reminded can miss a reminder for cheap midday
+    # hours while out driving; the car may then dip below 10%, but only briefly and rarely.
+    assert result.share_below(10) < 0.001
+    assert result.lowest_soc >= 5
     assert result.price_paid < result.average_price

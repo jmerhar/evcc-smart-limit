@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx2
 
-from evcc_smart_limit.decide import Action, Loadpoint, Memory, Parameters, decide
+from evcc_smart_limit.decide import Action, Loadpoint, Memory, Parameters, decide, observe
 from evcc_smart_limit.evcc import Evcc, EvccError
 from evcc_smart_limit.prices import HISTORY_SLOT, Slot, build_window, slot_start
 from evcc_smart_limit.settings import Settings
@@ -107,6 +107,9 @@ def simulate(
     first = readings[idx]
     socs = {"controller": first.soc, "baseline": first.soc}
     results = {"controller": Result(), "baseline": Result()}
+    # The controller's memory runs through the replay as it does in the service, so a plug-in is
+    # seen happening and the urgency lookahead counts from it.
+    memory = Memory(last_connected=False)
 
     previous = first
     t = start
@@ -123,6 +126,9 @@ def simulate(
         # The lowest level is taken after driving and before charging in the step.
         for key, result in results.items():
             result.min_soc = min(result.min_soc, socs[key])
+        if not connected:
+            lp = replace(lp_template, connected=False, soc=socs["controller"])
+            memory = observe(lp, memory, t)
         slot = by_start.get(t)
         if slot is not None and connected:
             horizon = [s for s in prices if t <= s.start < t + timedelta(hours=forecast_hours)]
@@ -132,7 +138,8 @@ def simulate(
                     continue
                 if key == "controller":
                     lp = replace(lp_template, soc=socs[key])
-                    decision = decide(lp, window, Memory(), params, t)
+                    decision = decide(lp, window, memory, params, t)
+                    memory = decision.memory
                     if decision.action is not Action.WRITE or slot.price > (decision.limit or 0):
                         continue
                 added = min(gain * params.efficiency / capacity_kwh * 100, limit_soc - socs[key])

@@ -478,3 +478,37 @@ async def test_a_dropped_block_is_logged_in_local_time(
     async with fake.client() as client:
         await controller(fake, client, tmp_path, clock, notifier).tick()
     assert "block from 2026-11-16T02:00+01:00 not announced" in caplog.text
+
+
+async def test_a_car_plugged_in_for_a_reminder_charges_in_the_hours_it_named(
+    tmp_path: Path,
+) -> None:
+    """Reminded at 18:00 of the night's cheap hours and plugged in at 01:45, while the reminder is
+    still waiting: the car charges in those hours, not in cheaper ones the next midday, when it may
+    have been driven off."""
+    remember_smart(tmp_path)
+    prices = [0.45] * 144
+    for i in range(52, 60):  # 02:00 to 04:00 local
+        prices[i] = 0.25
+    for i in range(88, 96):  # 11:00 to 13:00 local the next day
+        prices[i] = 0.10
+    fake = night_fake(vehicleSoc=10)
+    fake.rates = rate_rows(NOW, prices)
+    notifier, clock = Notifier(), [DUE]
+    params = Parameters(urgency_start=50, urgency_floor=20)
+    async with fake.client() as client:
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"),
+            1,
+            params,
+            tmp_path,
+            clock=lambda: clock[0],
+            reminders=ReminderParameters(zone=ZONE),
+            notify=notifier,
+        )
+        await ctl.tick()
+        assert notifier.bodies and "tonight from 02:00" in notifier.bodies[0]
+        fake.loadpoints[0].update(connected=True)
+        clock[0] = NIGHT - QUARTER
+        decision = await ctl.tick()
+    assert decision is not None and decision.limit == 0.25

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -14,6 +14,7 @@ from evcc_smart_limit.decide import (
     charge_power_kw,
     decide,
     hours_wanted,
+    limit_at,
     new_session,
     observe,
     round_up,
@@ -22,7 +23,7 @@ from evcc_smart_limit.decide import (
 )
 from evcc_smart_limit.prices import build_window
 
-from .conftest import NOW, loadpoint, slots
+from .conftest import NOW, QUARTER, loadpoint, slots
 
 #: A day of history at 0.30 with four cheap hours at 0.10, and a forecast with one cheap hour.
 HISTORY = slots(NOW - timedelta(days=1), [0.10] * 16 + [0.30] * 80)
@@ -135,7 +136,12 @@ def test_a_manual_change_pauses_until_the_vehicle_is_next_connected() -> None:
     unplugged = decide(loadpoint(connected=False), WINDOW, still.memory, PARAMS, NOW)
     assert unplugged.reason == "vehicle not connected"
     assert unplugged.memory == replace(
-        still.memory, paused=False, last_written=None, last_connected=False, last_seen_limit=None
+        still.memory,
+        paused=False,
+        last_written=None,
+        last_connected=False,
+        last_seen_limit=None,
+        plugged_in_at=None,
     )
 
     plugged = decide(loadpoint(smart_cost_limit=0.5), WINDOW, unplugged.memory, PARAMS, NOW)
@@ -337,11 +343,205 @@ def test_hours_wanted_keeps_factor_min_hours_and_the_window_cap() -> None:
     assert hours_wanted(80, 70, params, 100) == 100
 
 
-def test_at_the_floor_any_price_in_the_window_passes() -> None:
-    decision = decide(loadpoint(soc=20), WINDOW, Memory(), URGENT, NOW)
-    assert decision.urgency == 1
-    assert decision.hours == decision.window_hours
-    assert decision.limit == 0.3  # the window's highest price
+#: A car seen being plugged in at this look, which starts the urgency lookahead.
+JUST_PLUGGED = Memory(last_connected=False)
+
+#: A day of history at 0.30; ahead, four hours at 0.50, then four at 0.20, then 0.40.
+URGENT_WINDOW = build_window(
+    slots(NOW - timedelta(days=1), [0.30] * 96),
+    slots(NOW, [0.50] * 16 + [0.20] * 16 + [0.40] * 64),
+    NOW,
+    days=1,
+)
+
+
+def test_an_empty_car_waits_for_the_cheapest_coming_hours() -> None:
+    # Below the floor any price would pass, so the car would charge now at 0.50. Instead it waits
+    # for the four hours at 0.20 that start in four hours.
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, JUST_PLUGGED, URGENT, NOW)
+    assert decision.limit == 0.2
+    assert decision.target_soc is not None and decision.target_soc >= 20
+    assert decision.next_slot is not None
+    assert decision.next_slot.start == NOW + timedelta(hours=4)
+    assert decision.window_hours == 12
+
+
+def test_the_target_stops_where_the_coming_hours_cost_more_than_the_limit_there() -> None:
+    # The four hours at 0.20 add about 40%; past them the next price, 0.40, is above the limit for
+    # a car at the levels beyond, so the target is what those four hours reach.
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, JUST_PLUGGED, URGENT, NOW)
+    assert decision.target_soc == pytest.approx(44.5)
+    assert decision.hours == pytest.approx(39.5 / (11.04 * 0.9), rel=1e-6)
+
+
+def test_cheap_hours_beyond_the_lookahead_do_not_count() -> None:
+    # With two hours of lookahead, only the hours at 0.50 are ahead: the car charges in them.
+    params = replace(URGENT, urgency_lookahead=timedelta(hours=2))
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, JUST_PLUGGED, params, NOW)
+    assert decision.limit == 0.5
+    assert decision.next_slot is not None and decision.next_slot.start == NOW
+
+
+def test_too_few_hours_ahead_to_reach_the_floor_means_charging_in_all_of_them() -> None:
+    params = replace(URGENT, urgency_lookahead=timedelta(minutes=30))
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, JUST_PLUGGED, params, NOW)
+    assert decision.limit == 0.5
+    assert decision.target_soc is not None and decision.target_soc < 20
+
+
+def test_without_a_forecast_ahead_the_floor_admits_any_price() -> None:
+    history_only = build_window(
+        slots(NOW - timedelta(days=1), [0.10] * 4 + [0.30] * 92), [], NOW, 1
+    )
+    decision = decide(loadpoint(soc=10), history_only, Memory(), URGENT, NOW)
+    assert decision.target_soc is None
+    assert decision.limit == 0.3
+
+
+def test_above_the_floor_a_car_also_waits_for_the_cheapest_coming_hours() -> None:
+    # At 30% the normal limit is 0.30; the coming hours at 0.20 are cheaper and reach further.
+    decision = decide(loadpoint(soc=30), URGENT_WINDOW, JUST_PLUGGED, URGENT, NOW)
+    assert decision.limit == 0.2
+    assert decision.target_soc is not None and decision.target_soc > 30
+
+
+def test_the_lookahead_counts_from_the_plug_in() -> None:
+    # Plugged in ten hours ago, two hours of the lookahead are left: only the hours at 0.50.
+    memory = Memory(plugged_in_at=NOW - timedelta(hours=10), last_connected=True)
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, memory, URGENT, NOW)
+    assert decision.limit == 0.5
+    assert decision.target_by == NOW + timedelta(hours=2)
+
+
+def test_once_the_lookahead_has_passed_a_car_below_the_floor_charges_at_any_price() -> None:
+    memory = Memory(plugged_in_at=NOW - timedelta(hours=13), last_connected=True)
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, memory, URGENT, NOW)
+    assert decision.target_soc is None
+    assert decision.limit == 0.5  # the window's highest price
+
+
+def test_a_car_plugged_in_for_the_night_charges_before_the_next_days_cheap_hours() -> None:
+    # Plugged in at 18:00 local; at 23:00 the next day's hours from 09:00 are the cheapest ahead,
+    # but the lookahead ends at 06:00, so the car charges in the night's hours from 02:00. Counted
+    # from 23:00 instead, the lookahead would reach 09:00 and the car would wait for those.
+    evening = datetime(2026, 11, 15, 17, 0, tzinfo=UTC)
+    late = evening + timedelta(hours=5)
+    prices = [0.40] * 96
+    prices[16:24] = [0.30] * 8  # 02:00 to 04:00 local
+    prices[44:52] = [0.10] * 8  # 09:00 to 11:00 local
+    window = build_window(
+        slots(late - timedelta(days=1), [0.25] * 96),
+        slots(late - timedelta(hours=1), prices),
+        late,
+        1,
+    )
+    memory = Memory(plugged_in_at=evening, last_connected=True)
+    decision = decide(loadpoint(soc=15), window, memory, URGENT, late)
+    assert decision.limit == 0.3
+    assert decision.next_slot is not None
+    assert decision.next_slot.start == datetime(2026, 11, 16, 1, 0, tzinfo=UTC)
+
+
+def test_observe_records_only_a_plug_in_it_sees() -> None:
+    assert observe(loadpoint(), Memory(), NOW).plugged_in_at is None
+    assert observe(loadpoint(), Memory(last_connected=True), NOW).plugged_in_at is None
+
+
+def test_observe_records_the_plug_in_and_forgets_it_on_unplug() -> None:
+    plugged = observe(loadpoint(), Memory(last_connected=False), NOW)
+    assert plugged.plugged_in_at == NOW
+    later = observe(loadpoint(), plugged, NOW + timedelta(hours=1))
+    assert later.plugged_in_at == NOW
+    answered = replace(later, answered_until=NOW + timedelta(hours=4))
+    unplugged = observe(loadpoint(connected=False), answered, NOW + timedelta(hours=2))
+    assert unplugged.plugged_in_at is None
+    assert unplugged.answered_until is None
+    driven = observe(
+        loadpoint(odometer_km=1200.0),
+        replace(later, last_odometer_km=1000.0),
+        NOW + timedelta(hours=3),
+    )
+    assert driven.plugged_in_at == NOW + timedelta(hours=3)
+
+
+def test_the_target_stops_where_the_limit_at_that_level_falls_below_the_price() -> None:
+    # Twelve hours at 0.30 could reach far; by 28% the limit there has fallen below 0.30.
+    window = build_window(
+        slots(NOW - timedelta(days=1), [0.20] * 96), slots(NOW, [0.30] * 48 + [0.60] * 48), NOW, 1
+    )
+    decision = decide(loadpoint(soc=15), window, JUST_PLUGGED, URGENT, NOW)
+    assert decision.target_soc == 27.5
+    assert decision.limit == 0.3
+
+
+def test_the_target_stays_at_or_below_the_charge_limit() -> None:
+    plenty = build_window(
+        slots(NOW - timedelta(days=1), [0.30] * 96), slots(NOW, [0.10] * 48 + [0.30] * 48), NOW, 1
+    )
+    decision = decide(loadpoint(soc=30, limit_soc=40), plenty, JUST_PLUGGED, URGENT, NOW)
+    assert decision.target_soc == 40
+
+
+def test_a_slot_starting_when_the_lookahead_ends_is_not_counted() -> None:
+    # The lookahead ends exactly when the hours at 0.20 begin, so only the hours at 0.50 count,
+    # and at 30% those are too dear: there is no target.
+    memory = Memory(plugged_in_at=NOW - timedelta(hours=8), last_connected=True)
+    decision = decide(loadpoint(soc=30), URGENT_WINDOW, memory, URGENT, NOW)
+    assert decision.target_soc is None
+
+
+def test_a_vehicle_found_connected_has_no_lookahead_and_charges_below_the_floor() -> None:
+    # Already connected when the controller started, or with its memory lost: the plug-in time is
+    # unknown, so the car below the floor charges at once rather than wait another twelve hours.
+    for memory in (Memory(), Memory(last_connected=True)):
+        decision = decide(loadpoint(soc=5), URGENT_WINDOW, memory, URGENT, NOW)
+        assert decision.target_soc is None
+        assert decision.memory.plugged_in_at is None
+        assert decision.limit == 0.5
+
+
+def test_a_plug_in_answering_a_reminder_charges_within_the_block_it_announced() -> None:
+    # The reminder announced the hours at 0.50 up to NOW + 4 h; plugged in for it, the car charges
+    # in them rather than wait for the cheaper hours after.
+    announced = (NOW, NOW + timedelta(hours=4))
+    memory = Memory(
+        last_connected=False, pending_reminders=(NOW + QUARTER,), reminded_blocks=(announced,)
+    )
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, memory, URGENT, NOW)
+    assert decision.memory.answered_until == NOW + timedelta(hours=4)
+    assert decision.target_by == NOW + timedelta(hours=4)
+    assert decision.limit == 0.5
+
+
+def test_a_plug_in_after_the_reminders_deadline_gets_the_whole_lookahead() -> None:
+    # The announced block still runs, but its reminder stopped waiting half an hour ago.
+    announced = (NOW - timedelta(hours=1), NOW + timedelta(hours=4))
+    memory = Memory(
+        last_connected=False,
+        pending_reminders=(NOW - timedelta(minutes=30),),
+        reminded_blocks=(announced,),
+    )
+    decision = decide(loadpoint(soc=5), URGENT_WINDOW, memory, URGENT, NOW)
+    assert decision.memory.answered_until is None
+    assert decision.target_by == NOW + timedelta(hours=12)
+    assert decision.limit == 0.2
+
+
+def test_the_limit_at_a_level_depends_on_the_energy_still_to_charge() -> None:
+    # Five cheap hours in the window: a car needing a few fits them; one needing many does not.
+    window = build_window(slots(NOW - timedelta(days=1), [0.10] * 20 + [0.30] * 76), [], NOW, 1)
+    assert limit_at(80, loadpoint(), window, PARAMS, 100) == 0.1
+    assert limit_at(20, loadpoint(), window, PARAMS, 100) == 0.3
+
+
+def test_the_target_stays_within_the_urgency_band() -> None:
+    # Twelve cheap hours ahead could take the car far past the start; the target stops at it.
+    plenty = build_window(
+        slots(NOW - timedelta(days=1), [0.30] * 96), slots(NOW, [0.10] * 48 + [0.30] * 48), NOW, 1
+    )
+    decision = decide(loadpoint(soc=40), plenty, JUST_PLUGGED, URGENT, NOW)
+    assert decision.target_soc == 50
+    assert decision.limit == 0.1
 
 
 def test_above_the_start_urgency_changes_nothing() -> None:

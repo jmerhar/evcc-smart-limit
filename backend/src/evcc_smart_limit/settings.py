@@ -34,6 +34,8 @@ class Settings(AppSettings):
     #: reaches at URGENCY_FLOOR, both charge levels in percent.
     urgency_start: float | None = Field(None, gt=0, le=100)
     urgency_floor: float | None = Field(None, ge=0, lt=100)
+    #: With urgency on, how far ahead an urgent charge looks for its cheapest hours, in hours.
+    urgency_lookahead_hours: float = Field(12.0, gt=0)
     #: Log decisions without writing anything to evcc.
     dry_run: bool = False
 
@@ -104,5 +106,6 @@ class Settings(AppSettings):
             charge_power_kw=self.charge_power_kw,
             urgency_start=self.urgency_start,
             urgency_floor=self.urgency_floor,
+            urgency_lookahead=timedelta(hours=self.urgency_lookahead_hours),
             dry_run=self.dry_run,
         )
