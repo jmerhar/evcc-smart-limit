@@ -21,9 +21,15 @@ from evcc_smart_limit.prices import Slot, Window
 NOON = time(12)
 #: A block starting before this time of day, on the next day, is called "tonight" in the message.
 DAWN = time(6)
+#: A block starting at or after this time of day, on the same day, is called "tonight" too.
+DUSK = time(18)
 
-#: How long a handled block is remembered, so a block still in progress after this is announced
-#: again.
+#: Cheap slots this close together form one block: the car charges in each of them, and one plug-in
+#: covers them all, so a short dearer stretch does not make a new reason to plug in.
+JOIN_GAP = timedelta(hours=1)
+
+#: How long a reminder for a block already in progress covers it, so a block still in progress
+#: after this is announced again.
 REMEMBER_FOR = timedelta(days=1)
 
 #: The title of every reminder.
@@ -65,6 +71,8 @@ class Announcement:
 
     #: The block's start, which is also the time to plug in by.
     start: datetime
+    #: The block's end, as far as the forecast shows it.
+    end: datetime
     #: The average price over the block, in the tariff's currency per kWh.
     price: float
     #: The car's charge level now.
@@ -90,7 +98,7 @@ class ReminderPlan:
 
 @dataclass(frozen=True)
 class _Group:
-    """Consecutive slots, all at or below the limit, that form one block of cheap hours."""
+    """The slots at or below the limit that form one block of cheap hours, in time order."""
 
     slots: tuple[Slot, ...]
 
@@ -163,17 +171,18 @@ def reminder_due(start: datetime, params: ReminderParameters) -> datetime:
 
 
 def cheap_blocks(slots: tuple[Slot, ...], limit: float, now: datetime) -> list[_Group]:
-    """The runs of consecutive slots priced at or below ``limit`` that have not ended by ``now``.
+    """The blocks of slots priced at or below ``limit`` that have not ended by ``now``.
 
-    ``slots`` is the whole price window, past and forecast, so a block that began before ``now``
-    keeps its real start and is returned as in progress. A car that urgency lets accept any price
-    has one such block, covering the whole window.
+    Cheap slots up to ``JOIN_GAP`` apart belong to one block. ``slots`` is the whole price window,
+    past and forecast, so a block that began before ``now`` keeps its real start and is returned
+    as in progress. A car that urgency lets accept any price has one such block, covering the
+    whole window.
     """
     groups: list[list[Slot]] = []
     for slot in slots:
         if slot.price > limit:
             continue
-        if groups and groups[-1][-1].end == slot.start:
+        if groups and slot.start - groups[-1][-1].end <= JOIN_GAP:
             groups[-1].append(slot)
         else:
             groups.append([slot])
@@ -192,17 +201,34 @@ def _first_hours(slots: tuple[Slot, ...], hours: float) -> tuple[Slot, ...]:
     return tuple(taken)
 
 
-def _announced(block: _Group, marks: tuple[datetime, ...], now: datetime) -> bool:
-    """Whether ``block`` has been announced or passed over, going by the remembered ``marks``.
+def _announced(block: _Group, spans: tuple[tuple[datetime, datetime], ...], now: datetime) -> bool:
+    """Whether ``block`` is one already announced or passed over, going by the remembered spans.
 
-    A block ahead is marked by its start. A block in progress is marked by the time it was
-    handled, since its start can move as the oldest prices leave the window; any mark inside it
-    counts.
+    A block's start and end move as the limit changes with the charge level and as prices enter
+    and leave the window, so it is matched loosely: it counts as announced if it overlaps a span
+    that has not ended, or if it contains the start of a span begun within ``REMEMBER_FOR``, as
+    an announced block does when it grows past its remembered end. A long block in progress, such
+    as a nearly empty car's, therefore gets a reminder at most once in ``REMEMBER_FOR``.
     """
-    if block.start > now:
-        return block.start in marks
     recent = now - REMEMBER_FOR
-    return any(block.start <= mark < block.end and mark > recent for mark in marks)
+    for start, end in spans:
+        if block.start < end and start < block.end and end > now:
+            return True
+        if block.start <= start < block.end and start > recent:
+            return True
+    return False
+
+
+def _mode(lp: Loadpoint, memory: Memory) -> str | None:
+    """The mode the next plug-in would charge in.
+
+    evcc shows the mode that applies at the next plug-in while the car is unplugged, except when
+    it shows Off: on unplug it sets its default mode, often Off, and applies the car's own mode
+    only once the car is recognised again. Then the mode from the last connection counts.
+    """
+    if lp.mode and lp.mode != "off":
+        return lp.mode
+    return memory.last_connected_mode
 
 
 def plan_reminder(
@@ -215,30 +241,30 @@ def plan_reminder(
 ) -> ReminderPlan:
     """Whether to announce a block of cheap hours now, wait for its reminder time, or let it go.
 
-    The car is treated as connected in Smart mode, the mode it had when it was last connected,
-    since evcc reports Off while it is unplugged. The decision then gives the limit, and every
-    slot at or below it is a slot the car would charge in. Blocks are handled in start order: only
-    the first one that has not been announced is considered, so a later block waits for an
-    earlier one. When the day's reminders are used up, the block is dropped rather than sent late.
+    The car is treated as connected in the mode the next plug-in would charge in (see
+    :func:`_mode`), which must be Smart. The decision then gives the limit, and every slot at or
+    below it is a slot the car would charge in. One reminder is outstanding at a time: none is
+    sent until the last one has been answered by a plug-in or has passed. Blocks are handled in
+    start order, so a later block waits for an earlier one. When the day's reminders are used up,
+    the block is dropped rather than sent late.
     """
-    if memory.last_connected_mode is None:
+    mode = _mode(lp, memory)
+    if mode is None:
         return ReminderPlan(ReminderAction.SKIP, "no plug-in has been seen yet")
-    if memory.last_connected_mode != "smart":
-        return ReminderPlan(
-            ReminderAction.SKIP,
-            f"charging point was in {memory.last_connected_mode} when the car was last connected",
-        )
+    if mode != "smart":
+        return ReminderPlan(ReminderAction.SKIP, f"the next plug-in would charge in {mode}")
     if is_muted(memory, reminder):
         return ReminderPlan(
             ReminderAction.SKIP,
             f"reminders muted after {memory.missed_reminders} missed; until the car is plugged in",
         )
+    if any(deadline > now for deadline in memory.pending_reminders):
+        return ReminderPlan(ReminderAction.SKIP, "the last reminder is still waiting for a plug-in")
 
     assumed = replace(lp, connected=True, mode="smart", charging=False)
-    # A fresh memory keeps a pause or a pending write of the connection that has ended from
-    # deciding for the next one; only the last known charge level carries over.
-    fresh = Memory(last_soc=memory.last_soc, last_soc_at=memory.last_soc_at)
-    decision = decide(assumed, window, fresh, params, now)
+    # A fresh memory keeps a pause, a pending write or a charge level of the connection that has
+    # ended from deciding for the next one.
+    decision = decide(assumed, window, Memory(), params, now)
     if decision.limit is None or decision.soc is None or decision.energy_kwh is None:
         return ReminderPlan(ReminderAction.SKIP, decision.reason)
 
@@ -251,7 +277,7 @@ def plan_reminder(
     new = [
         g
         for g in cheap_blocks(window.slots, decision.limit, now)
-        if not _announced(g, memory.reminded_starts, now)
+        if not _announced(g, memory.reminded_blocks, now)
     ]
     if not new:
         return ReminderPlan(ReminderAction.SKIP, "no new cheap block ahead")
@@ -271,6 +297,7 @@ def plan_reminder(
     ahead = _Group(_first_hours(tuple(slot for slot in first.slots if slot.end > now), needed))
     announcement = Announcement(
         start=first.start,
+        end=first.end,
         price=ahead.price,
         soc=decision.soc,
         expected_soc=min(lp.limit_soc, decision.soc + cheap_kwh / capacity * 100),
@@ -284,8 +311,8 @@ def plan_reminder(
         )
     local_now = now.astimezone(reminder.zone)
     if in_quiet(local_now.time(), reminder.quiet_start, reminder.quiet_end):
-        # Nothing is sent in quiet hours. The block is announced at their end if it has not
-        # started by then, and is otherwise past its time and lapses.
+        # Nothing is sent in quiet hours. The block is announced at their end if it has not ended
+        # by then, as "plug in now" if it has begun.
         end = _quiet_end_after(local_now, reminder)
         return ReminderPlan(
             ReminderAction.WAIT, f"reminder due at {_local(end, reminder)}", announcement, end
@@ -298,35 +325,40 @@ def plan_reminder(
     return ReminderPlan(ReminderAction.SEND, "block due", announcement)
 
 
-def _mark(start: datetime, now: datetime) -> datetime:
-    """What marks the block starting at ``start`` as handled: its start, or ``now`` once begun."""
-    return start if start > now else now
+def _span(announcement: Announcement, now: datetime) -> tuple[datetime, datetime]:
+    """The span remembered for a handled block.
 
-
-def _remembered(memory: Memory, start: datetime, now: datetime) -> tuple[datetime, ...]:
-    """The marks remembered after the block starting at ``start`` was handled.
-
-    Marks more than a day old are forgotten, so a block still in progress a day later can be
-    announced again.
+    A block ahead is remembered as it is. A block already in progress is remembered from ``now``
+    for at most ``REMEMBER_FOR``, so a block still in progress after that is announced again.
     """
-    marks = (*memory.reminded_starts, _mark(start, now))
-    return tuple(sorted({m for m in marks if m > now - REMEMBER_FOR}))
+    if announcement.start > now:
+        return announcement.start, announcement.end
+    return now, min(announcement.end, now + REMEMBER_FOR)
+
+
+def _remembered(
+    memory: Memory, announcement: Announcement, now: datetime
+) -> tuple[tuple[datetime, datetime], ...]:
+    """The spans remembered after ``announcement`` was handled, without those that have ended."""
+    spans = (*memory.reminded_blocks, _span(announcement, now))
+    return tuple(sorted({span for span in spans if span[1] > now}))
 
 
 def record_sent(
-    memory: Memory, start: datetime, now: datetime, reminder: ReminderParameters
+    memory: Memory, announcement: Announcement, now: datetime, reminder: ReminderParameters
 ) -> Memory:
-    """The memory after a reminder for the block starting at ``start`` was sent.
+    """The memory after the reminder for ``announcement`` was sent.
 
     The reminder is answered by a plug-in before the block starts, or, for a block already in
     progress, within ``lead`` of the reminder; otherwise it is missed.
     """
     day = _day(now, reminder.zone).isoformat()
     used = memory.reminders_sent if memory.reminders_day == day else 0
+    start = announcement.start
     deadline = start if start > now else now + reminder.lead
     return replace(
         memory,
-        reminded_starts=_remembered(memory, start, now),
+        reminded_blocks=_remembered(memory, announcement, now),
         reminders_day=day,
         reminders_sent=used + 1,
         pending_reminders=tuple(sorted({*memory.pending_reminders, deadline})),
@@ -341,12 +373,13 @@ def is_muted(memory: Memory, reminder: ReminderParameters) -> bool:
 def settle(memory: Memory, connected: bool, now: datetime) -> Memory:
     """The memory with the reminders answered or missed by now.
 
-    A plug-in answers every pending reminder, clears the count of missed ones and forgets the
-    blocks handled, so the next time the car is unplugged starts afresh. While the car stays
-    unplugged, a pending reminder whose deadline has passed is missed.
+    A plug-in answers every pending reminder and clears the count of missed ones. The blocks
+    handled stay remembered, so a block announced before a short plug-in is not announced again
+    after it. While the car stays unplugged, a pending reminder whose deadline has passed is
+    missed.
     """
     if connected:
-        return replace(memory, pending_reminders=(), missed_reminders=0, reminded_starts=())
+        return replace(memory, pending_reminders=(), missed_reminders=0)
     began = [s for s in memory.pending_reminders if s <= now]
     return replace(
         memory,
@@ -355,9 +388,9 @@ def settle(memory: Memory, connected: bool, now: datetime) -> Memory:
     )
 
 
-def record_dropped(memory: Memory, start: datetime, now: datetime) -> Memory:
-    """The memory after the block starting at ``start`` was passed over without a reminder."""
-    return replace(memory, reminded_starts=_remembered(memory, start, now))
+def record_dropped(memory: Memory, announcement: Announcement, now: datetime) -> Memory:
+    """The memory after the block of ``announcement`` was passed over without a reminder."""
+    return replace(memory, reminded_blocks=_remembered(memory, announcement, now))
 
 
 #: Currency symbols for the codes evcc reports most often; other codes are written after the amount.
@@ -413,7 +446,7 @@ def reminder_text(
 def _when(start: datetime, today: date) -> str:
     """The day of a block starting at ``start`` (local), as the message says it."""
     if start.date() == today:
-        return "today"
+        return "tonight" if start.time() >= DUSK else "today"
     if start.date() == today + timedelta(days=1):
         # Only a block that starts after midnight is "tonight"; one in the morning is "tomorrow".
         return "tonight" if start.time() < DAWN else "tomorrow"

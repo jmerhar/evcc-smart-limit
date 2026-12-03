@@ -12,10 +12,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
   The message gives the time to plug in by, the charge level now and the level expected, in percent.
   Blocks starting before noon are announced on the evening before, others some hours before they
   start, and a block already under way (such as a nearly empty car's, once urgency accepts any
-  price) at once, as "plug in now". The log shows the reminder plan whenever it changes.
+  price) at once, as "plug in now", at most once a day. One reminder is outstanding at a time, and a
+  block is announced once even as it moves with the charge level and the prices.
   `REMINDERS_MAX_PER_DAY` limits the reminders sent per day (default 2, so a daytime block and the
   night's block both get one), and `REMINDERS_AUTO_MUTE_AFTER` stops them after missed reminders
-  until the car is plugged in. See "Plug-in reminders" in the README.
+  until the car is plugged in. They need evcc to keep reading an unplugged car's charge level (a
+  default vehicle with poll mode "always"). The log shows the reminder plan whenever it changes. See
+  "Plug-in reminders" in the README.
 - `run` logs what changes in evcc between looks: a vehicle plugged in or unplugged, the mode,
   charging started or stopped, and a limit changed by someone other than this service. The first
   look after a start logs nothing, and the service's own writes are not repeated as changes.

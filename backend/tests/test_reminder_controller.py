@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from evcc_smart_limit import controller as controller_module
 from evcc_smart_limit import memory as store
 from evcc_smart_limit.controller import MEMORY_FILE, Controller
 from evcc_smart_limit.decide import Memory, Parameters
 from evcc_smart_limit.evcc import Evcc
 from evcc_smart_limit.reminders import ReminderParameters
 
-from .conftest import NOW, FakeEvcc, evcc_loadpoint, history_rows, rate_rows
+from .conftest import NOW, QUARTER, FakeEvcc, evcc_loadpoint, history_rows, rate_rows
 
 ZONE = ZoneInfo("Europe/Amsterdam")
 #: 02:00 local on the night after NOW; its reminder is due at 18:00 local the evening before.
@@ -91,7 +93,7 @@ async def test_a_due_window_is_announced_once(tmp_path: Path) -> None:
     assert len(notifier.bodies) == 1
     assert notifier.bodies[0].startswith("Cheap charging hours tonight from 02:00.")
     saved = store.load(tmp_path / MEMORY_FILE, 1)
-    assert saved.reminded_starts == (NIGHT,)
+    assert saved.reminded_blocks == ((NIGHT, NIGHT + timedelta(hours=4)),)
     assert saved.reminders_sent == 1
 
 
@@ -102,7 +104,7 @@ async def test_a_failed_send_is_tried_again_at_the_next_cycle(tmp_path: Path) ->
     async with fake.client() as client:
         ctl = controller(fake, client, tmp_path, clock, notifier)
         await ctl.tick()
-        assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == ()
+        assert store.load(tmp_path / MEMORY_FILE, 1).reminded_blocks == ()
 
         clock[0] = DUE + timedelta(minutes=15)
         await ctl.tick()
@@ -158,7 +160,9 @@ async def test_a_dry_run_says_so_in_the_reminder(tmp_path: Path) -> None:
         "Dry run: this tool does not set evcc's limit, so the car will not charge in this block "
         "because of it."
     )
-    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == (NIGHT,)
+    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_blocks == (
+        (NIGHT, NIGHT + timedelta(hours=4)),
+    )
 
 
 async def test_a_window_passed_over_for_the_day_limit_is_remembered(tmp_path: Path) -> None:
@@ -170,7 +174,7 @@ async def test_a_window_passed_over_for_the_day_limit_is_remembered(tmp_path: Pa
 
     assert notifier.bodies == []
     saved = store.load(tmp_path / MEMORY_FILE, 1)
-    assert saved.reminded_starts == (NIGHT,)
+    assert saved.reminded_blocks == ((NIGHT, NIGHT + timedelta(hours=4)),)
     assert saved.reminders_sent == 2
 
 
@@ -190,7 +194,7 @@ async def test_no_reminders_without_a_notifier(tmp_path: Path) -> None:
     async with fake.client() as client:
         decision = await controller(fake, client, tmp_path, clock, None).tick()
     assert decision is not None
-    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == ()
+    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_blocks == ()
 
 
 async def test_a_planner_tariff_other_than_the_grid_gets_no_reminder(tmp_path: Path) -> None:
@@ -224,7 +228,7 @@ async def test_a_notifier_that_raises_does_not_stop_the_cycle(tmp_path: Path) ->
         )
         result = await ctl.tick()
     assert result is not None
-    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_starts == ()
+    assert store.load(tmp_path / MEMORY_FILE, 1).reminded_blocks == ()
 
 
 async def test_missed_reminders_mute_the_next_one(tmp_path: Path) -> None:
@@ -348,3 +352,121 @@ async def test_a_block_whose_start_creeps_earlier_is_logged_once(
     assert "reminder due at 2026-11-15T16:00+01:00" in caplog.text
     assert caplog.text.count("reminder plan: wait") == 1
     assert notifier.bodies == []
+
+
+def noisy_night_fake() -> FakeEvcc:
+    """The night block with one dearer quarter in the middle, as a noisy tariff gives it."""
+    fake = night_fake()
+    prices = [0.30] * 144
+    for i in range(52, 68):
+        prices[i] = 0.10
+    prices[59] = 0.12
+    fake.rates = rate_rows(NOW, prices)
+    return fake
+
+
+async def test_a_noisy_night_gets_one_reminder_and_one_miss(tmp_path: Path) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [DUE]
+    fake = noisy_night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        for step in range(48):  # 18:00 to 06:00 local, every quarter
+            clock[0] = DUE + step * QUARTER
+            await ctl.tick()
+    assert len(notifier.bodies) == 1
+    assert store.load(tmp_path / MEMORY_FILE, 1).missed_reminders == 1
+
+
+async def test_a_block_that_creeps_earlier_after_its_reminder_gets_no_second_one(
+    tmp_path: Path,
+) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        prices = [0.30] * 144
+        for i in range(48, 68):  # cheap from 01:00 local now, an hour earlier
+            prices[i] = 0.10
+        fake.rates = rate_rows(NOW, prices)
+        clock[0] = DUE + QUARTER
+        await ctl.tick()
+    assert len(notifier.bodies) == 1
+
+
+async def test_a_memory_that_cannot_be_saved_stops_the_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [DUE]
+
+    def fail(*args: object) -> None:
+        raise OSError("read-only file system")
+
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        monkeypatch.setattr(store, "save", fail)
+        with pytest.raises(OSError):
+            await ctl.tick()
+    assert notifier.bodies == []
+    assert "the memory file cannot be saved" in caplog.text
+
+
+async def test_a_notifier_that_hangs_counts_as_a_failed_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remember_smart(tmp_path)
+    monkeypatch.setattr(controller_module, "NOTIFY_TIMEOUT_SECONDS", 0.01)
+
+    async def hang(title: str, body: str) -> bool:
+        await asyncio.sleep(10)
+        return True
+
+    clock = [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"),
+            1,
+            Parameters(),
+            tmp_path,
+            clock=lambda: clock[0],
+            reminders=ReminderParameters(zone=ZONE),
+            notify=hang,
+        )
+        assert await ctl.tick() is not None
+    assert store.load(tmp_path / MEMORY_FILE, 1).pending_reminders == ()
+
+
+async def test_the_plan_is_logged_again_after_a_plug_in(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path)
+    notifier, clock = Notifier(), [NOW]
+    fake = night_fake()
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, clock, notifier)
+        await ctl.tick()
+        fake.loadpoints[0].update(connected=True, mode="smart")
+        clock[0] = NOW + QUARTER
+        await ctl.tick()
+        fake.loadpoints[0].update(connected=False, mode="off")
+        clock[0] = NOW + 2 * QUARTER
+        await ctl.tick()
+    assert caplog.text.count("reminder plan: wait") == 2
+
+
+async def test_a_dropped_block_is_logged_in_local_time(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="evcc_smart_limit.controller")
+    remember_smart(tmp_path, reminders_day="2026-11-15", reminders_sent=2)
+    notifier, clock = Notifier(), [DUE]
+    fake = night_fake()
+    async with fake.client() as client:
+        await controller(fake, client, tmp_path, clock, notifier).tick()
+    assert "block from 2026-11-16T02:00+01:00 not announced" in caplog.text

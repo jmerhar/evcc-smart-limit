@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,7 @@ def test_round_trip(tmp_path: Path) -> None:
         last_charging=True,
         last_seen_limit=0.31,
         last_connected_mode="smart",
-        reminded_starts=(NOW,),
+        reminded_blocks=((NOW, NOW + timedelta(hours=1)),),
         reminders_day="2026-11-15",
         reminders_sent=1,
         pending_reminders=(NOW,),
@@ -90,8 +91,11 @@ def test_paused_must_be_true_not_merely_truthy(tmp_path: Path) -> None:
         ({"reminders_sent": -1}, "reminders_sent"),
         ({"reminders_sent": 1.5}, "reminders_sent"),
         ({"missed_reminders": -2}, "missed_reminders"),
-        ({"reminded_starts": "not a list"}, "reminded_starts"),
-        ({"reminded_starts": ["2026-11-16T01:00:00"]}, "reminded_starts"),
+        ({"reminded_blocks": "not a list"}, "reminded_blocks"),
+        ({"pending_reminders": "not a list"}, "pending_reminders"),
+        ({"reminded_blocks": [["2026-11-16T01:00:00", "2026-11-16T02:00:00"]]}, "reminded_blocks"),
+        ({"reminded_blocks": [["2026-11-16T01:00:00+00:00"]]}, "reminded_blocks"),
+        ({"reminded_blocks": ["2026-11-16T01:00:00+00:00"]}, "reminded_blocks"),
         ({"pending_reminders": ["2026-11-16T01:00:00"]}, "pending_reminders"),
         ({"pending_reminders": [7]}, "pending_reminders"),
         ({"reminders_day": 5}, "reminders_day"),
@@ -123,7 +127,7 @@ def test_a_malformed_reminder_field_is_forgotten_on_its_own(
     defaults = {
         "reminders_sent": 0,
         "missed_reminders": 0,
-        "reminded_starts": (),
+        "reminded_blocks": (),
         "pending_reminders": (),
     }
     defaults |= {"reminders_day": None, "last_connected_mode": None}
