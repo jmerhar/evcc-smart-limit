@@ -5,9 +5,11 @@ behaviour and settings.
 
 ## Data in the repository
 
-Tests use synthetic data and a stand-in evcc. A deployment's addresses, API keys, push URLs and
-price or charging data never belong in the repository, in code, tests, examples or commit
-messages.
+Tests use synthetic data and a stand-in evcc, plus one exception: `backend/tests/fixtures/`
+holds Frank Energie's published electricity prices, which are the same for every customer, for
+simulations against real tariff history. A deployment's addresses, API keys, push URLs and
+charging, usage or household data never belong in the repository, in code, tests, examples or
+commit messages.
 
 ## Writing for readers of this repository
 

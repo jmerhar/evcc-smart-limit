@@ -1,4 +1,4 @@
-.PHONY: install once up down logs build test coverage lint check release clean
+.PHONY: install once up down logs build test simulate coverage lint check release clean
 
 VENV := backend/.venv
 
@@ -36,6 +36,9 @@ build: ## Build the image without starting anything
 
 test: ## Run the suite (ARGS pass through to pytest)
 	bin/test-backend.sh $(ARGS)
+
+simulate: ## Run plug-in reminders over the whole real price history (a few minutes)
+	REAL_PRICES_FULL=1 bin/test-backend.sh tests/test_real_prices.py
 
 coverage: ## Run the suite with coverage and print the summary
 	bin/coverage.sh --format md
