@@ -19,8 +19,8 @@ services:
       # Optional: an Apprise URL for plug-in reminders (ntfy, Telegram, email, …). Blank turns them off.
       REMINDERS_URL: ${REMINDERS_URL:-}
     volumes:
-      # Its memory (the limit it last set, a manual-override pause). A named volume, so it starts
-      # out writable by the container's user.
+      # Its memory (the limit it last set, a manual-override pause, the reminders' state) and its
+      # log. A named volume, so it starts out writable by the container's user.
       - smart-limit-data:/data
     # Nothing in the image is written at run time apart from /data.
     read_only: true

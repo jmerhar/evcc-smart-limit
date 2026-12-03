@@ -13,8 +13,8 @@ past week's prices and evcc's forecast, and sets the limit so the car charges on
 hours of that week. You keep using evcc as before; solar charging, plans and the minimum charge
 level work as usual.
 
-Optionally, it also sends a notification when a block of cheap hours is coming while the car is
-unplugged, so you know when to plug in. See [Plug-in reminders](#plug-in-reminders).
+Optionally, it also sends you a notification while the car is unplugged when cheap hours are
+coming, so you know when to plug in. See [Plug-in reminders](#plug-in-reminders).
 
 **It's for you if** you have a dynamic electricity tariff in evcc, your car reports its charge
 level to evcc, and you don't charge to a schedule: you plug in when it suits you and want the car
@@ -44,6 +44,10 @@ Each decision is one line in the log, for example:
 write: new limit | limit 0.21874 | charge level 60% (24.0 kWh to go) | cheapest 2.4 h of 190 h | next slot at or below it 2026-11-16T03:15+01:00 (0.21512)
 ```
 
+With [urgency](#urgency) and a nearly empty car, the line names the target and when its hours must
+come by instead, for example `cheapest 2.2 h before 2026-12-04T11:02+01:00 to reach 24%, urgency
+100%`.
+
 ## When it leaves the limit alone
 
 - The charging point isn't in **Smart** mode, a charging plan is active, or no car is plugged in.
@@ -64,8 +68,8 @@ When it steps aside, the last limit it set stays in evcc.
   evcc (or `CAPACITY_KWH`).
 - Docker, on any machine that can reach evcc (amd64 or arm64, such as a Raspberry Pi).
 
-If evcc has stored less than a week of prices, the window is shorter at first, as little as today
-and tomorrow, and fills up over the following days.
+If evcc has stored less than a week of prices, the tool compares with fewer days at first, as
+little as today and tomorrow, and the week fills up over the following days.
 
 ## Installing
 
@@ -124,6 +128,9 @@ When the decisions look sensible, remove `DRY_RUN` (or set it to `"false"`) and 
 `docker compose up -d evcc-smart-limit` again. You can watch the limit change in evcc, in the
 charging point's settings under **Cheap Grid Charging**.
 
+Then, if you like: [urgency](#urgency), so an emptying car accepts dearer prices, and
+[plug-in reminders](#plug-in-reminders).
+
 ### Several charging points
 
 Run one container per charging point, each with its own `LOADPOINT` and its own data volume.
@@ -146,10 +153,9 @@ All settings are environment variables. Most installations only need the first g
 | Variable | Default | What it does |
 |---|---|---|
 | `URGENCY_START`, `URGENCY_FLOOR` | off | Turn on [urgency](#urgency), e.g. `50` and `20`. Set both or neither. |
-| `FACTOR` | `1` | How eager it is. `2` lets twice the needed hours through, so the car charges sooner and fuller at slightly higher prices; raise it if the car is often less full than you'd like. |
+| `FACTOR` | `1` | How eager it is. Higher lets more hours through: `2` lets twice the needed hours through, so the car charges sooner and fuller at slightly higher prices. Raise it if the car is often less full than you'd like. |
 | `CHARGE_POWER_KW` | from evcc | The car's real charging power. Set it if the car charges slower than evcc expects, e.g. a car that charges on one phase. |
 | `CAPACITY_KWH` | from evcc | The car's usable battery capacity, if evcc doesn't know it. |
-| `HEARTBEAT_URL` | none | A push monitor (e.g. Uptime Kuma or healthchecks.io), called every few minutes while it reaches evcc. Give the monitor 30 minutes before it alerts. Or `HEARTBEAT_URL_FILE`. |
 | `REMINDERS_URL` | none | Where [plug-in reminders](#plug-in-reminders) are sent, as an [Apprise](https://github.com/caronc/apprise/wiki) URL, e.g. `ntfy://ntfy.sh/your-topic`. Reminders are off unless set. Or `REMINDERS_URL_FILE`. |
 
 **Advanced**
@@ -157,15 +163,16 @@ All settings are environment variables. Most installations only need the first g
 | Variable | Default | What it does |
 |---|---|---|
 | `WINDOW_DAYS` | `7` | Days of past prices it compares with. Longer is pickier and slower to follow a price trend. |
-| `MIN_HOURS` | `1` | The fewest hours it asks for, so a nearly full car still tops up at the very cheapest. |
-| `URGENCY_LOOKAHEAD_HOURS` | `12` | With urgency on, how long after the plug-in an urgent charge looks for its cheapest hours. Shorter charges sooner; longer can wait for cheaper hours further off. |
+| `MIN_HOURS` | `1` | The fewest hours it asks for. Higher lets a nearly full car top up at slightly dearer prices. |
+| `URGENCY_LOOKAHEAD_HOURS` | `12` | With urgency on, how far after the plug-in an urgent charge looks for its cheapest hours. Shorter charges sooner; longer can wait for cheaper hours further off. |
+| `HEARTBEAT_URL` | none | A push monitor (e.g. Uptime Kuma or healthchecks.io), called every few minutes while it reaches evcc. Give the monitor 30 minutes before it alerts. Or `HEARTBEAT_URL_FILE`. |
 | `EVCC_API_KEY` | none | evcc's API key, only for an evcc that requires one. Or `EVCC_API_KEY_FILE`. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail. |
 | `REMINDERS_MIN_CHARGE_PERCENT` | `5` | The smallest energy to the charge limit that is worth a reminder, as a percentage of the battery. |
 | `REMINDERS_EVENING_TIME` | `18:00` | When a reminder for a block that starts before noon is due, on the evening before. |
 | `REMINDERS_LEAD_HOURS` | `3` | How long before a block that starts at or after noon its reminder is due. |
 | `REMINDERS_QUIET_START`, `REMINDERS_QUIET_END` | `22:00`, `07:00` | Times of day when no reminder is due. |
-| `REMINDERS_MAX_PER_DAY` | `2` | Reminders sent per local day. Two fits a daytime block and the night block, which is announced the evening before. |
+| `REMINDERS_MAX_PER_DAY` | `2` | The most reminders sent per local day. |
 | `REMINDERS_AUTO_MUTE_DAYS` | `3` | Reminders stop when they have gone unanswered this many days, until the car is plugged in again. `0` never stops them. |
 
 ### Urgency
@@ -174,84 +181,75 @@ Without urgency the tool waits for prices like last week's cheapest. That works 
 are steady, but after prices rise those cheap hours keep the limit low for up to a week, and the
 car can run quite low while it waits.
 
-Urgency fixes that with two charge levels:
+Urgency adds two charge levels:
 
 - **`URGENCY_START`**, e.g. `50`: above it nothing changes. Below it, the tool becomes less picky,
   a little at first and more as the car empties.
-- **`URGENCY_FLOOR`**, e.g. `20`: below this level the car is charged back up to it whatever the
-  price, in the cheapest hours it can find overnight (below).
+- **`URGENCY_FLOOR`**, e.g. `20`: below it the car is charged back up to it whatever the price.
 
 With 50 and 20, a car at 45% still waits for the week's cheap hours, at 35% it takes about the
-cheapest sixth of the week, at 25% most of it, and below 20% anything. As it charges back above the
-start, it becomes picky again. Choose the start where you'd begin to care, and the floor where the
-car has to charge whatever it costs.
+cheapest sixth of the week, at 25% most of it, and below 20% anything. Choose the start where you'd
+begin to care, and the floor where the car has to charge whatever it costs.
 
-Within that band the car doesn't take the first price it would accept. For the first
-`URGENCY_LOOKAHEAD_HOURS` (12) after you plug in, the tool works out how far the cheapest forecast
-hours in that time can take the car while their price stays acceptable for the level it reaches:
-always at least the floor, and further when the cheap hours allow. It then waits for those hours. A
-car plugged in at 2% in the evening charges in the cheapest hours of the night, and stops where the
-next hours would cost more than its limit at that level.
+Below the start, the car still waits for the cheapest hours it can get soon. After
+you plug in, the tool looks at the next `URGENCY_LOOKAHEAD_HOURS` (12) of the forecast and picks the
+cheapest hours in it. The car charges in those, as far as they stay affordable for the level it
+reaches: at least to the floor, and at most to the start. A car plugged in at 2% in the evening
+charges in the night's cheapest hours, for example up to 24%, and then waits for cheaper hours as
+usual.
 
-- The 12 hours count from the plug-in, so the car is never kept waiting for the next day's cheap
-  hours, when you may have driven off. A plug-in that answers a [reminder](#plug-in-reminders)
-  still waiting for one charges within the block the reminder announced, so in the hours it named.
-- After the 12 hours, with no forecast for them, or when the tool didn't see the plug-in (it started
-  with the car already connected), a car below the floor charges straight away.
-- "By the morning" assumes the car charges at the power the tool expects; set `CHARGE_POWER_KW` if
-  it charges slower. If you need the car sooner, switch to Fast.
+- The 12 hours count from the plug-in. If you plug in in answer to a
+  [reminder](#plug-in-reminders), the car charges within the hours that reminder named.
+- After the 12 hours, without a forecast for them, or when the tool didn't see the plug-in (it
+  started with the car already connected), a car below the floor charges straight away.
+- The plan assumes the car charges at the power the tool expects; set `CHARGE_POWER_KW` if it
+  charges slower. If you need the car sooner, switch the charging point to Fast.
 
 ### Plug-in reminders
 
-With `REMINDERS_URL` set, the tool sends a notification while the car is unplugged when a block of
-cheap hours is coming, so you can plug in for it. It needs a notification service that Apprise
-supports, such as ntfy, Telegram or email.
+With `REMINDERS_URL` set, the tool sends you a notification while the car is unplugged when cheap
+hours are coming, so you can plug in for them. Any notification service Apprise supports works,
+such as ntfy, Telegram or email. For example:
 
-Reminders need evcc to keep reading the car's charge level while it is unplugged, which it does
-only for the charging point's **default vehicle** with the charge level's **poll mode "always"**
-(both in the charging point's settings). Without that, evcc reports no charge level for an unplugged
-car, and the log shows `reminder plan: skip: charge level unknown`. A poll interval of an hour is
-enough.
+> Cheap charging hours tonight from 02:00. Plug in before then. Car at 48%, expected to charge to
+> about 64% (target 80%). Average price €0.21/kWh.
 
-What counts as a block: the hours the car would charge in if it were plugged in now, at the price
-limit the tool would set. Cheap hours up to an hour apart belong to one block, since one plug-in
-covers them all. The car is assumed to charge in the mode evcc shows while it is unplugged, which
-with a default vehicle is that vehicle's mode, and reminders are sent only for Smart: switching the
-charging point to Off stops them. Without a default vehicle, when evcc shows Off, the mode just
-before the car was unplugged counts.
+**What evcc needs.** evcc must keep reading the car's charge level while it is unplugged, which it
+does only for the charging point's **default vehicle** with the charge level's **poll mode
+"always"** (both in the charging point's settings; a poll interval of an hour is enough). Without
+that, the log shows `reminder plan: skip: charge level unknown`.
 
-When a reminder is sent (times in `TZ`, checked every 15 minutes, so a reminder can come up to 15
-minutes late):
+**What a reminder is about.** A *block*: the hours the car would charge in if it were plugged in
+now, with cheap hours up to an hour apart counted as one block. Reminders are sent only when the
+next plug-in would charge in Smart mode, which with a default vehicle is its mode; switching the
+charging point to Off stops them. Without a default vehicle, the mode just before the car was
+unplugged counts, so reminders start after the first plug-in once the tool is running.
 
-- for a block that starts before noon, on the evening before, at `REMINDERS_EVENING_TIME`;
-- for a block that starts at or after noon, `REMINDERS_LEAD_HOURS` before it starts;
-- for a block that has already started, at once, telling you to plug in now. A nearly empty car
-  that urgency lets accept any price has such a block all the time, and gets this reminder once a
-  day;
-- never in the quiet hours. A reminder due in them waits for their end, if the block hasn't ended
-  by then.
+**When.** Times are in `TZ`. The tool checks every 15 minutes, so a reminder can come up to 15
+minutes late.
 
-One reminder is outstanding at a time: after a reminder, none is sent until you plug in or the
-block starts (for a block already under way, until `REMINDERS_LEAD_HOURS` have passed). So a late
-evening block and the night's block after it share one reminder, for the first: once plugged in, the
-car charges in both. A block is
-announced once, even as its start and end move with the charge level and the prices, and a short
-plug-in doesn't make it announced again. `REMINDERS_MAX_PER_DAY` caps the reminders sent in a local
-day, and defaults to 2 so that an afternoon block (announced in the morning) and the night's block
-(announced in the evening) both get one. A block that goes over the cap is not announced, and is not
-announced later either.
+- A block starting before noon: on the evening before, at `REMINDERS_EVENING_TIME`.
+- A block starting at or after noon: `REMINDERS_LEAD_HOURS` before it starts.
+- A block that has already started: at once, telling you to plug in now. A block under way gets
+  this at most once a day.
+- Never in the quiet hours. A reminder due then waits for their end, if its block hasn't ended.
 
-A reminder is missed if the car is still unplugged when the outstanding time is over. When
-reminders have gone unanswered for `REMINDERS_AUTO_MUTE_DAYS` (3) since the first miss, they stop
-until the car is plugged in at your charger, so a trip away doesn't bring a reminder a day for its
-whole length. A plug-in at a public charger doesn't count, since evcc can't see it. If
-sending fails, the tool tries again at its next check, for as long as the block is still worth
-charging in.
+**How often.** A reminder is *outstanding* until you plug in or its block starts (for a block
+already under way, for `REMINDERS_LEAD_HOURS`), and no other reminder is sent meanwhile. If you plug
+in for a late evening block, the car also charges in the night's block after it; if you don't, the
+night's block gets its own reminder once the first has started, unless the quiet hours or the
+daily limit stop it. Each block is announced once, even
+as its start and end move with the charge level and the prices. At most `REMINDERS_MAX_PER_DAY`
+reminders go out in a local day; a block over that limit is not announced later.
 
-The message gives the time to plug in by (or "now"), the charge level now, the level the car is
-expected to reach in the cheap hours of the forecast, the target, and the average price of the hours
-it would charge in, in your tariff's currency. It says "expected", since prices are forecasts. In a
-dry run the message says that the car will not charge in the block because of this tool.
+**When you're away.** A reminder is *missed* when its outstanding time ends with the car still
+unplugged. Once reminders have gone unanswered for `REMINDERS_AUTO_MUTE_DAYS` (3) since the first
+miss, they stop until you plug in at your charger; a plug-in at a public charger doesn't count. If
+sending fails, the tool tries again at its next check, while the block is still worth charging in.
+
+**Trying it out.** With `DRY_RUN: "true"` reminders are still sent, saying that the car won't charge
+because of this tool, and the `reminder plan:` lines in the log show what the reminders are waiting
+for. The figures in a message are forecasts, so it says "expected".
 
 ## Day to day
 
@@ -270,7 +268,8 @@ dry run the message says that the car will not charge in the block because of th
 ## Updating and removing
 
 - **Update:** `docker compose pull evcc-smart-limit && docker compose up -d evcc-smart-limit`.
-  The `0.5` tag follows fixes; a new feature release (0.6) needs the tag changed.
+  The `0.5` tag follows fixes; a new feature release (0.6) needs the tag changed. Read the
+  [changelog](CHANGELOG.md) before changing it: a feature release can change what the tool does.
 - **Remove:** `docker compose rm -sf evcc-smart-limit`, then delete the service from the compose
   file and `docker volume rm` its volume. The last limit it set stays in evcc: remove it in the
   charging point's settings under **Cheap Grid Charging**.
@@ -282,6 +281,8 @@ dry run the message says that the car will not charge in the block because of th
 | `evcc: GET /api/state: ConnectError` | It can't reach evcc: check `EVCC_URL` and the network (see [Installing](#1-add-the-service)). |
 | `evcc: GET /api/history/tariffs: HTTP 404` | evcc is older than 0.317. |
 | `evcc: … HTTP 401` | evcc (or a proxy) requires an API key: set `EVCC_API_KEY`. |
+| `evcc: evcc has no charging point N` | `LOADPOINT` names a charging point evcc doesn't have. |
+| `invalid settings: …` | A setting is wrong, and the service doesn't start; the lines after it say which (for example only one of `URGENCY_START` and `URGENCY_FLOOR` set, or `REMINDERS_EVENING_TIME` in the quiet hours). |
 | `cannot write to /data` | The data volume isn't writable by the container's user (uid 1000). Use a named volume as above, or `chown 1000:1000` the directory you mount. |
 | `skip: mode is …, not smart` | Switch the charging point to **Smart**. |
 | `skip: charge level unknown` | evcc doesn't know the car's charge level. |
@@ -291,6 +292,8 @@ dry run the message says that the car will not charge in the block because of th
 | `skip: evcc's optimizer controls this charging point` | evcc's optimizer sets the limit itself. |
 | `reminders muted: none answered for N days …` | Not an error. Reminders stopped after going unanswered for `REMINDERS_AUTO_MUTE_DAYS`, and resume when the car is plugged in at your charger. |
 | `reminder plan: …` | Not an error. What the reminders are doing while the car is unplugged (waiting, skipping and why, or sending), logged when it changes. |
+| `reminder plan: skip: no plug-in has been seen yet` | Without a default vehicle, reminders start after the first plug-in once the tool is running. |
+| `reminder times are in UTC; set TZ …` | `TZ` isn't set, so reminder times are in UTC. |
 | `reminder not sent; trying again at the next check` | The notification service refused the message or can't be reached. Check `REMINDERS_URL` and that the service is up. |
 | `reminder could not be sent` | The notification service failed with an error; the traceback says which. It is tried again at the next check. |
 | `reminder took over 60s to send and may still arrive` | The notification service is slow. The reminder counts as sent, so it isn't repeated if it does arrive late. |
@@ -308,7 +311,8 @@ docker compose run --rm evcc-smart-limit once
 ## Testing your settings against past prices
 
 `backtest` replays evcc's stored prices with a record of your car's charge levels and compares the
-result with charging as soon as the car is plugged in. It needs a CSV with columns `time` (e.g.
+result with charging as soon as the car is plugged in. It needs `CAPACITY_KWH` and
+`CHARGE_POWER_KW`, and a CSV with columns `time` (e.g.
 `2026-11-15T12:00:00+01:00`) and `soc` (the charge level in %), and optionally `connected` (1 or
 0); evcc's InfluxDB export (`vehicleSoc`) is one source. Then:
 
@@ -327,7 +331,8 @@ them.
 Verified in regular use:
 
 - evcc 0.319.x;
-- a Kia EV9 (99.8 kWh) through evcc's Kia vehicle integration, reporting its charge level and limit;
+- a Kia EV9 (99.8 kWh) through evcc's Kia EU Data Act (Pleos) integration, as the charging point's
+  default vehicle with poll mode "always", reporting its charge level and limit;
 - a Zaptec Go 2 wallbox through a user-defined charger, three-phase at 11 kW;
 - Frank Energie's dynamic tariff, which publishes 15-minute prices.
 
