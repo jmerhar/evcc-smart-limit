@@ -120,8 +120,8 @@ class Memory:
     reminders_sent: int = 0
     #: The starts of windows reminded and not yet answered by a plug-in.
     pending_reminders: tuple[datetime, ...] = ()
-    #: Reminders whose window began with the car still unplugged, since it was last plugged in.
-    missed_reminders: int = 0
+    #: When the first reminder since the car was last plugged in went unanswered.
+    missed_since: datetime | None = None
 
 
 @dataclass(frozen=True)

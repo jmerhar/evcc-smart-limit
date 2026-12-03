@@ -60,8 +60,9 @@ class ReminderParameters:
     quiet_end: time = time(7)
     #: The most reminders sent on one local day.
     max_per_day: int = 2
-    #: Missed reminders after which reminders stop until the car is plugged in; 0 never stops them.
-    auto_mute_after: int = 2
+    #: How long reminders may go unanswered before they stop until the car is plugged in; zero
+    #: never stops them.
+    auto_mute: timedelta = timedelta(days=3)
     zone: tzinfo = UTC
 
 
@@ -249,10 +250,12 @@ def plan_reminder(
         return ReminderPlan(ReminderAction.SKIP, "no plug-in has been seen yet")
     if mode != "smart":
         return ReminderPlan(ReminderAction.SKIP, f"the next plug-in would charge in {mode}")
-    if is_muted(memory, reminder):
+    if is_muted(memory, reminder, now):
+        assert memory.missed_since is not None  # a mute starts from a missed reminder
         return ReminderPlan(
             ReminderAction.SKIP,
-            f"reminders muted after {memory.missed_reminders} missed; until the car is plugged in",
+            f"reminders muted: none answered since {_local(memory.missed_since, reminder)}; "
+            "until the car is plugged in",
         )
     if any(deadline > now for deadline in memory.pending_reminders):
         return ReminderPlan(ReminderAction.SKIP, "the last reminder is still waiting for a plug-in")
@@ -365,26 +368,30 @@ def record_sent(
     )
 
 
-def is_muted(memory: Memory, reminder: ReminderParameters) -> bool:
-    """Whether the missed reminders have reached ``auto_mute_after``, which 0 turns off."""
-    return bool(reminder.auto_mute_after) and memory.missed_reminders >= reminder.auto_mute_after
+def is_muted(memory: Memory, reminder: ReminderParameters, now: datetime) -> bool:
+    """Whether reminders have gone unanswered for ``auto_mute``, which zero turns off."""
+    since = memory.missed_since
+    return bool(reminder.auto_mute) and since is not None and now - since >= reminder.auto_mute
 
 
 def settle(memory: Memory, connected: bool, now: datetime) -> Memory:
     """The memory with the reminders answered or missed by now.
 
-    A plug-in answers every pending reminder and clears the count of missed ones. The blocks
-    handled stay remembered, so a block announced before a short plug-in is not announced again
-    after it. While the car stays unplugged, a pending reminder whose deadline has passed is
-    missed.
+    A plug-in answers every pending reminder and forgets that any were missed. The blocks handled
+    stay remembered, so a block announced before a short plug-in is not announced again after it.
+    While the car stays unplugged, a pending reminder whose deadline has passed is missed, and the
+    first miss is when the reminders started going unanswered.
     """
     if connected:
-        return replace(memory, pending_reminders=(), missed_reminders=0)
-    began = [s for s in memory.pending_reminders if s <= now]
+        return replace(memory, pending_reminders=(), missed_since=None)
+    missed = [s for s in memory.pending_reminders if s <= now]
+    since = memory.missed_since
+    if since is None and missed:
+        since = min(missed)
     return replace(
         memory,
         pending_reminders=tuple(s for s in memory.pending_reminders if s > now),
-        missed_reminders=memory.missed_reminders + len(began),
+        missed_since=since,
     )
 
 

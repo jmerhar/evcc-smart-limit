@@ -130,6 +130,8 @@ class Controller:
         self._reminders = reminders
         #: The last reminder plan logged, so a plan is logged once, when it changes.
         self._reminder_note: str | None = None
+        #: Whether reminders were muted at the last check, to log when that changes.
+        self._muted: bool | None = None
         self._notify = notify
         self._next_decision: datetime | None = None
 
@@ -177,7 +179,8 @@ class Controller:
 
         A decision is due every INTERVAL_SECONDS, and straight away when a vehicle is plugged in
         or the limit in evcc no longer is the one this tool set (a manual change, or its removal
-        handing control back).
+        handing control back). What the look saw is saved first, a plug-in answering the reminders
+        included, so it counts even when the decision then fails.
         """
         now = self._clock()
         before = memory_store.load(self._memory_path, self._loadpoint)
@@ -189,6 +192,9 @@ class Controller:
         for message in transitions(before, lp):
             logger.info("%s", message)
         memory = observe(lp, before, now)
+        if self._reminders and lp.connected:
+            memory = self._settle(memory, True, now)
+        memory_store.save(self._memory_path, memory, self._loadpoint)
         plugged_in = lp.connected and before.last_connected is False
         written = memory.last_written if memory.last_written is not None else memory.pending
         # A pause keeps the limit this tool set, so removing the limit in evcc shows here too.
@@ -197,7 +203,6 @@ class Controller:
             if await self.tick():
                 self._next_decision = now + timedelta(seconds=INTERVAL_SECONDS)
             return
-        memory_store.save(self._memory_path, memory, self._loadpoint)
         if self._record_status:
             self._write_status("look")
         self._on_success()
@@ -249,19 +254,27 @@ class Controller:
         return replace(decision, memory=replace(pending, last_written=decision.limit, pending=None))
 
     def _settle(self, memory: Memory, connected: bool, now: datetime) -> Memory:
-        """Settle the reminders answered or missed, logging when the auto-mute starts or lifts."""
+        """Settle the reminders answered or missed, logging when the auto-mute starts or lifts.
+
+        A mute starts as time passes rather than at an event, so the state at the previous check
+        is kept to notice the change.
+        """
         assert self._reminders is not None
-        before = is_muted(memory, self._reminders)
         settled = settle(memory, connected, now)
-        after = is_muted(settled, self._reminders)
-        if after and not before:
-            logger.info(
-                "reminders muted: %d missed since the car was last plugged in; they resume when it "
-                "is plugged in",
-                settled.missed_reminders,
-            )
-        elif before and not after:
-            logger.info("reminders resumed: the car was plugged in")
+        muted = is_muted(settled, self._reminders, now)
+        if self._muted is not None and muted != self._muted:
+            if muted:
+                days = self._reminders.auto_mute.total_seconds() / 86400
+                logger.info(
+                    "reminders muted: none answered for %g days; they resume when the car is "
+                    "plugged in",
+                    days,
+                )
+            elif connected:
+                logger.info("reminders resumed: the car was plugged in")
+            else:
+                logger.info("reminders resumed")
+        self._muted = muted
         return settled
 
     async def _reminder(self, reading: _Reading, decision: Decision, now: datetime) -> Decision:

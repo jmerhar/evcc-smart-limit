@@ -37,9 +37,7 @@ TARGET = 80.0
 STEP = 11.04 * 0.9 * 0.25 / CAPACITY_KWH * 100
 
 #: The production settings the simulations use.
-REMINDERS = ReminderParameters(
-    quiet_start=time(0), quiet_end=time(9), max_per_day=2, auto_mute_after=2, zone=ZONE
-)
+REMINDERS = ReminderParameters(quiet_start=time(0), quiet_end=time(9), max_per_day=2, zone=ZONE)
 PARAMS = Parameters(factor=2, urgency_start=50, urgency_floor=20)
 
 

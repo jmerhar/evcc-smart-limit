@@ -34,7 +34,7 @@ def test_round_trip(tmp_path: Path) -> None:
         reminders_day="2026-11-15",
         reminders_sent=1,
         pending_reminders=(NOW,),
-        missed_reminders=2,
+        missed_since=NOW,
     )
     path = tmp_path / "sub" / "memory.json"
     store.save(path, memory, 2)
@@ -92,7 +92,7 @@ def test_paused_must_be_true_not_merely_truthy(tmp_path: Path) -> None:
         ({"reminders_sent": "Infinity"}, "reminders_sent"),
         ({"reminders_sent": -1}, "reminders_sent"),
         ({"reminders_sent": 1.5}, "reminders_sent"),
-        ({"missed_reminders": -2}, "missed_reminders"),
+        ({"missed_since": "2026-11-16T01:00:00"}, "missed_since"),
         ({"reminded_blocks": "not a list"}, "reminded_blocks"),
         ({"pending_reminders": "not a list"}, "pending_reminders"),
         ({"reminded_blocks": [["2026-11-16T01:00:00", "2026-11-16T02:00:00"]]}, "reminded_blocks"),
@@ -116,7 +116,7 @@ def test_a_malformed_reminder_field_is_forgotten_on_its_own(
         "paused": True,
         "last_written": 0.25,
         "reminders_sent": 2,
-        "missed_reminders": 1,
+        "missed_since": "2026-11-15T12:00:00+00:00",
         "last_connected_mode": "smart",
         **fields,
     }
@@ -128,12 +128,12 @@ def test_a_malformed_reminder_field_is_forgotten_on_its_own(
     # Only the malformed field is forgotten; the others keep their stored values.
     defaults = {
         "reminders_sent": 0,
-        "missed_reminders": 0,
+        "missed_since": None,
         "reminded_blocks": (),
         "pending_reminders": (),
     }
     defaults |= {"reminders_day": None, "last_connected_mode": None}
-    kept = {"reminders_sent": 2, "missed_reminders": 1, "last_connected_mode": "smart"}
+    kept = {"reminders_sent": 2, "missed_since": NOW, "last_connected_mode": "smart"}
     assert getattr(memory, reset) == defaults[reset]
     for name, value in kept.items():
         if name != reset:

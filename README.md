@@ -76,7 +76,7 @@ If evcc runs with Docker Compose, add this to the same compose file:
 ```yaml
 services:
   evcc-smart-limit:
-    image: ghcr.io/jmerhar/evcc-smart-limit:0.4
+    image: ghcr.io/jmerhar/evcc-smart-limit:0.5
     restart: unless-stopped
     environment:
       EVCC_URL: http://evcc:7070   # evcc's service name and port
@@ -166,7 +166,7 @@ All settings are environment variables. Most installations only need the first g
 | `REMINDERS_LEAD_HOURS` | `3` | How long before a block that starts at or after noon its reminder is due. |
 | `REMINDERS_QUIET_START`, `REMINDERS_QUIET_END` | `22:00`, `07:00` | Times of day when no reminder is due. |
 | `REMINDERS_MAX_PER_DAY` | `2` | Reminders sent per local day. Two fits a daytime block and the night block, which is announced the evening before. |
-| `REMINDERS_AUTO_MUTE_AFTER` | `2` | Reminders stop after this many misses since the car was last plugged in, until it is plugged in again. `0` never stops them. |
+| `REMINDERS_AUTO_MUTE_DAYS` | `3` | Reminders stop when they have gone unanswered this many days, until the car is plugged in again. `0` never stops them. |
 
 ### Urgency
 
@@ -241,9 +241,10 @@ day, and defaults to 2 so that an afternoon block (announced in the morning) and
 (announced in the evening) both get one. A block that goes over the cap is not announced, and is not
 announced later either.
 
-A reminder is missed if the car is still unplugged when the outstanding time is over. After
-`REMINDERS_AUTO_MUTE_AFTER` misses since the car was last plugged in, reminders stop until it is
-plugged in at your charger. A plug-in at a public charger doesn't count, since evcc can't see it. If
+A reminder is missed if the car is still unplugged when the outstanding time is over. When
+reminders have gone unanswered for `REMINDERS_AUTO_MUTE_DAYS` (3) since the first miss, they stop
+until the car is plugged in at your charger, so a trip away doesn't bring a reminder a day for its
+whole length. A plug-in at a public charger doesn't count, since evcc can't see it. If
 sending fails, the tool tries again at its next check, for as long as the block is still worth
 charging in.
 
@@ -269,7 +270,7 @@ dry run the message says that the car will not charge in the block because of th
 ## Updating and removing
 
 - **Update:** `docker compose pull evcc-smart-limit && docker compose up -d evcc-smart-limit`.
-  The `0.4` tag follows fixes; a new feature release (0.5) needs the tag changed.
+  The `0.5` tag follows fixes; a new feature release (0.6) needs the tag changed.
 - **Remove:** `docker compose rm -sf evcc-smart-limit`, then delete the service from the compose
   file and `docker volume rm` its volume. The last limit it set stays in evcc: remove it in the
   charging point's settings under **Cheap Grid Charging**.
@@ -288,7 +289,7 @@ dry run the message says that the car will not charge in the block because of th
 | `skip: limit changed by hand …; paused …` | You changed the limit. Remove it in evcc (or unplug the car) to hand control back. |
 | `skip: evcc charges by a planner tariff …` | evcc's planner tariff isn't the grid price (e.g. a CO₂ tariff), so a price limit would mean something else. Not supported. |
 | `skip: evcc's optimizer controls this charging point` | evcc's optimizer sets the limit itself. |
-| `reminders muted: N missed …` | Not an error. Reminders stopped after `REMINDERS_AUTO_MUTE_AFTER` missed ones, and resume when the car is plugged in at your charger. |
+| `reminders muted: none answered for N days …` | Not an error. Reminders stopped after going unanswered for `REMINDERS_AUTO_MUTE_DAYS`, and resume when the car is plugged in at your charger. |
 | `reminder plan: …` | Not an error. What the reminders are doing while the car is unplugged (waiting, skipping and why, or sending), logged when it changes. |
 | `reminder not sent; trying again at the next check` | The notification service refused the message or can't be reached. Check `REMINDERS_URL` and that the service is up. |
 | `reminder could not be sent` | The notification service failed with an error; the traceback says which. It is tried again at the next check. |

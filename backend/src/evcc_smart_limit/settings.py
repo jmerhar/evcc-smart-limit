@@ -57,8 +57,8 @@ class Settings(AppSettings):
     reminders_quiet_end: time = time(7)
     #: The most reminders sent on one local day.
     reminders_max_per_day: int = Field(2, ge=1)
-    #: Missed reminders after which reminders stop until the car is plugged in; 0 never stops them.
-    reminders_auto_mute_after: int = Field(2, ge=0)
+    #: Days reminders may go unanswered before they stop until the car is plugged in; 0 never.
+    reminders_auto_mute_days: float = Field(3.0, ge=0, le=3650)
 
     @model_validator(mode="after")
     def _reminder_evening(self) -> Self:
@@ -92,7 +92,7 @@ class Settings(AppSettings):
             quiet_start=self.reminders_quiet_start,
             quiet_end=self.reminders_quiet_end,
             max_per_day=self.reminders_max_per_day,
-            auto_mute_after=self.reminders_auto_mute_after,
+            auto_mute=timedelta(days=self.reminders_auto_mute_days),
             zone=self.zone,
         )
 

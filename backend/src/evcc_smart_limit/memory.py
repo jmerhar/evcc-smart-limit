@@ -85,9 +85,7 @@ def _reminder_fields(data: dict) -> dict[str, object]:
         ),
         "reminders_day": _guarded(lambda: _text(data, "reminders_day"), None, "reminders_day"),
         "reminders_sent": _guarded(lambda: _count(data, "reminders_sent"), 0, "reminders_sent"),
-        "missed_reminders": _guarded(
-            lambda: _count(data, "missed_reminders"), 0, "missed_reminders"
-        ),
+        "missed_since": _guarded(lambda: _time(data, "missed_since"), None, "missed_since"),
     }
 
 
@@ -182,7 +180,7 @@ def save(path: Path, memory: Memory, loadpoint: int) -> None:
         "reminders_day": memory.reminders_day,
         "reminders_sent": memory.reminders_sent,
         "pending_reminders": [s.isoformat() for s in memory.pending_reminders],
-        "missed_reminders": memory.missed_reminders,
+        "missed_since": memory.missed_since.isoformat() if memory.missed_since else None,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

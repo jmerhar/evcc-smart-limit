@@ -309,23 +309,26 @@ def test_reminders_warn_when_tz_is_not_set(
     assert "reminder times are in UTC" in caplog.text
 
 
-def test_auto_mute_defaults_to_two_missed_reminders(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_auto_mute_defaults_to_three_days(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
     monkeypatch.setenv("TZ", "Europe/Amsterdam")
     reminders = Settings().reminder_parameters()
-    assert reminders is not None and reminders.auto_mute_after == 2
+    assert reminders is not None and reminders.auto_mute == timedelta(days=3)
 
 
 def test_auto_mute_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REMINDERS_URL", "ntfy://example.test/topic")
     monkeypatch.setenv("TZ", "Europe/Amsterdam")
-    monkeypatch.setenv("REMINDERS_AUTO_MUTE_AFTER", "0")
+    monkeypatch.setenv("REMINDERS_AUTO_MUTE_DAYS", "0")
     reminders = Settings().reminder_parameters()
-    assert reminders is not None and reminders.auto_mute_after == 0
+    assert reminders is not None and reminders.auto_mute == timedelta(0)
 
 
-def test_auto_mute_cannot_be_negative(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("REMINDERS_AUTO_MUTE_AFTER", "-1")
+@pytest.mark.parametrize("days", ["-1", "1e9", "inf"])
+def test_auto_mute_days_out_of_range_are_refused(
+    monkeypatch: pytest.MonkeyPatch, days: str
+) -> None:
+    monkeypatch.setenv("REMINDERS_AUTO_MUTE_DAYS", days)
     with pytest.raises(ValidationError):
         Settings()
 

@@ -427,9 +427,9 @@ def test_a_reminder_for_a_block_in_progress_is_missed_only_after_the_lead_time()
     )
     assert sent.pending_reminders == (IN_DAY_BLOCK + timedelta(hours=3),)
     soon = settle(sent, False, IN_DAY_BLOCK + timedelta(hours=1))
-    assert soon.missed_reminders == 0
+    assert soon.missed_since is None
     late = settle(sent, False, IN_DAY_BLOCK + timedelta(hours=3))
-    assert (late.pending_reminders, late.missed_reminders) == ((), 1)
+    assert (late.pending_reminders, late.missed_since) == ((), IN_DAY_BLOCK + timedelta(hours=3))
 
 
 def test_a_message_for_a_block_in_progress_says_to_plug_in_now() -> None:
@@ -621,40 +621,44 @@ def test_the_sent_reminder_is_recorded_on_the_local_day() -> None:
 def test_a_sent_reminder_whose_window_begins_unplugged_is_missed() -> None:
     sent = record_sent(smart_memory(), block(NIGHT), NOW, reminder_params())
     before = settle(sent, False, NIGHT - timedelta(minutes=1))
-    assert (before.pending_reminders, before.missed_reminders) == ((NIGHT,), 0)
+    assert (before.pending_reminders, before.missed_since) == ((NIGHT,), None)
     after = settle(before, False, NIGHT + timedelta(minutes=15))
-    assert (after.pending_reminders, after.missed_reminders) == ((), 1)
+    assert (after.pending_reminders, after.missed_since) == ((), NIGHT)
 
 
 def test_a_plug_in_answers_the_pending_reminders_and_clears_the_misses() -> None:
     memory = replace(
-        record_sent(smart_memory(), block(NIGHT), NOW, reminder_params()), missed_reminders=2
+        record_sent(smart_memory(), block(NIGHT), NOW, reminder_params()), missed_since=NOW
     )
     plugged = settle(memory, True, NIGHT - timedelta(hours=1))
-    assert (plugged.pending_reminders, plugged.missed_reminders) == ((), 0)
+    assert (plugged.pending_reminders, plugged.missed_since) == ((), None)
 
 
-def test_missed_reminders_mute_further_reminders() -> None:
+#: When the night block's reminder is due, 18:00 local.
+DUE_AT = datetime(2026, 11, 15, 17, 0, tzinfo=UTC)
+
+
+def test_reminders_unanswered_for_the_mute_time_stop() -> None:
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         forecast(NIGHT_BLOCK),
-        smart_memory(missed_reminders=2),
+        smart_memory(missed_since=DUE_AT - timedelta(days=3)),
         Parameters(),
-        reminder_params(auto_mute_after=2),
-        datetime(2026, 11, 15, 17, 0, tzinfo=UTC),
+        reminder_params(),
+        DUE_AT,
     )
     assert plan.action is ReminderAction.SKIP
-    assert plan.reason.startswith("reminders muted after 2 missed")
+    assert plan.reason.startswith("reminders muted: none answered since 2026-11-12T18:00+01:00")
 
 
-def test_fewer_missed_reminders_than_the_limit_do_not_mute() -> None:
+def test_reminders_unanswered_for_less_than_the_mute_time_carry_on() -> None:
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         forecast(NIGHT_BLOCK),
-        smart_memory(missed_reminders=1),
+        smart_memory(missed_since=DUE_AT - timedelta(days=2, hours=23)),
         Parameters(),
-        reminder_params(auto_mute_after=2),
-        datetime(2026, 11, 15, 17, 0, tzinfo=UTC),
+        reminder_params(),
+        DUE_AT,
     )
     assert plan.action is ReminderAction.SEND
 
@@ -663,10 +667,10 @@ def test_zero_never_mutes() -> None:
     plan = plan_reminder(
         loadpoint(**UNPLUGGED),
         forecast(NIGHT_BLOCK),
-        smart_memory(missed_reminders=50),
+        smart_memory(missed_since=DUE_AT - timedelta(days=60)),
         Parameters(),
-        reminder_params(auto_mute_after=0),
-        datetime(2026, 11, 15, 17, 0, tzinfo=UTC),
+        reminder_params(auto_mute=timedelta(0)),
+        DUE_AT,
     )
     assert plan.action is ReminderAction.SEND
 
@@ -856,11 +860,11 @@ def test_a_plug_in_keeps_the_blocks_handled() -> None:
     memory = smart_memory(
         reminded_blocks=((NOW, NOW + timedelta(hours=1)),),
         pending_reminders=(NOW,),
-        missed_reminders=1,
+        missed_since=NOW,
     )
     settled = settle(memory, True, NOW)
     assert settled.reminded_blocks == ((NOW, NOW + timedelta(hours=1)),)
-    assert (settled.pending_reminders, settled.missed_reminders) == ((), 0)
+    assert (settled.pending_reminders, settled.missed_since) == ((), None)
 
 
 def test_a_dropped_block_whose_start_moves_is_not_announced_later() -> None:
@@ -872,10 +876,16 @@ def test_a_dropped_block_whose_start_moves_is_not_announced_later() -> None:
     assert plan.reason == "no new cheap block ahead"
 
 
-def test_settling_counts_every_deadline_that_passed() -> None:
+def test_settling_keeps_the_first_missed_deadline() -> None:
     memory = smart_memory(pending_reminders=(NIGHT - QUARTER, NIGHT))
     settled = settle(memory, False, NIGHT)
-    assert (settled.pending_reminders, settled.missed_reminders) == ((), 2)
+    assert (settled.pending_reminders, settled.missed_since) == ((), NIGHT - QUARTER)
+    later = settle(
+        replace(settled, pending_reminders=(NIGHT + timedelta(days=1),)),
+        False,
+        NIGHT + timedelta(days=1),
+    )
+    assert later.missed_since == NIGHT - QUARTER
 
 
 def test_the_threshold_uses_the_configured_capacity() -> None:
