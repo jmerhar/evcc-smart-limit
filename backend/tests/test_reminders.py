@@ -1015,3 +1015,15 @@ def test_an_urgent_charge_is_expected_to_reach_its_target_not_the_charge_limit()
     assert plan.announcement is not None
     assert 2 < plan.announcement.expected_soc <= 50
     assert plan.announcement.target == 100
+
+
+def test_a_limit_set_by_hand_while_away_stops_the_reminders() -> None:
+    plan = plan_reminder(
+        loadpoint(**UNPLUGGED),
+        forecast(NIGHT_BLOCK),
+        smart_memory(paused=True),
+        Parameters(),
+        reminder_params(),
+        NOW,
+    )
+    assert plan.reason == "a limit set by hand governs the next charge"

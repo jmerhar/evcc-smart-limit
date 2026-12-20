@@ -14,7 +14,14 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from enum import StrEnum
 
-from evcc_smart_limit.decide import Loadpoint, Memory, Parameters, charge_power_kw, decide
+from evcc_smart_limit.decide import (
+    Loadpoint,
+    Memory,
+    Parameters,
+    charge_power_kw,
+    decide,
+    next_mode,
+)
 from evcc_smart_limit.prices import Slot, Window
 
 #: Blocks starting before this time of day belong to the night, and are announced in the evening.
@@ -214,19 +221,6 @@ def _announced(block: _Group, spans: tuple[tuple[datetime, datetime], ...], now:
     return any(start < block.end and block.start < end and start > recent for start, end in spans)
 
 
-def _mode(lp: Loadpoint, memory: Memory) -> str | None:
-    """The mode the next plug-in would charge in.
-
-    While the car is unplugged, evcc applies the charging point's default vehicle, if it has one,
-    with that vehicle's mode, so the mode it shows is the one the next plug-in uses, Off included.
-    Without a default vehicle it shows its default mode, often Off, and applies a car's own mode
-    only once the car is recognised again; then the mode from the last connection counts.
-    """
-    if lp.vehicle or (lp.mode and lp.mode != "off"):
-        return lp.mode or None
-    return memory.last_connected_mode
-
-
 def plan_reminder(
     lp: Loadpoint,
     window: Window,
@@ -244,11 +238,13 @@ def plan_reminder(
     start order, so a later block waits for an earlier one. When the day's reminders are used up,
     the block is dropped rather than sent late.
     """
-    mode = _mode(lp, memory)
+    mode = next_mode(lp, memory)
     if mode is None:
         return ReminderPlan(ReminderAction.SKIP, "no plug-in has been seen yet")
     if mode != "smart":
         return ReminderPlan(ReminderAction.SKIP, f"the next plug-in would charge in {mode}")
+    if memory.paused:
+        return ReminderPlan(ReminderAction.SKIP, "a limit set by hand governs the next charge")
     if is_muted(memory, reminder, now):
         assert memory.missed_since is not None  # a mute starts from a missed reminder
         return ReminderPlan(

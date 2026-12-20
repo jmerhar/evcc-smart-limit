@@ -373,3 +373,63 @@ def test_describe_an_urgent_charge_aimed_at_a_target() -> None:
     )
     by = (NOW + timedelta(hours=12)).astimezone().isoformat(timespec="minutes")
     assert f"cheapest 4.0 h before {by} to reach 44.5%, urgency 100%" in describe(decision)
+
+
+async def test_look_decides_at_once_after_an_unplug(fake: FakeEvcc, tmp_path: Path) -> None:
+    beats: list = []
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats)
+        await ctl.look()
+        # A limit set by hand during the charge, then the unplug a minute later.
+        fake.loadpoints[0]["smartCostLimit"] = 0.5
+        await ctl.look()
+        fake.loadpoints[0].update(connected=False, vehicleName="db:1", smartCostLimit=0.5)
+        posts = len(fake.posts)
+        await ctl.look()
+    assert len(fake.posts) == posts + 1
+    assert fake.loadpoints[0]["smartCostLimit"] == 0.3
+
+
+async def test_look_hands_back_when_a_limit_is_removed_while_unplugged(
+    fake: FakeEvcc, tmp_path: Path
+) -> None:
+    beats: list = []
+    fake.loadpoints[0].update(connected=False, vehicleName="db:1")
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats)
+        await ctl.look()
+        fake.loadpoints[0]["smartCostLimit"] = 0.5
+        await ctl.look()  # changed by hand while unplugged: paused
+        fake.loadpoints[0]["smartCostLimit"] = None
+        posts = len(fake.posts)
+        await ctl.look()
+    assert len(fake.posts) == posts + 1
+    assert fake.loadpoints[0]["smartCostLimit"] == 0.3
+
+
+async def test_a_quiet_look_without_a_status_file_only_saves_and_beats(
+    fake: FakeEvcc, tmp_path: Path
+) -> None:
+    beats: list = []
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats)
+        await ctl.look()
+        posts = len(fake.posts)
+        await ctl.look()
+    assert len(fake.posts) == posts
+    assert beats == [1, 1]
+    assert not (tmp_path / STATUS_FILE).exists()
+
+
+async def test_look_decides_when_evcc_knows_the_charge_level_again(
+    fake: FakeEvcc, tmp_path: Path
+) -> None:
+    beats: list = []
+    fake.loadpoints[0].update(connected=False, vehicleName="db:1", vehicleSoc=0)
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats)
+        await ctl.look()  # unplugged, charge level unknown: nothing to decide
+        assert fake.posts == []
+        fake.loadpoints[0]["vehicleSoc"] = 45
+        await ctl.look()
+    assert len(fake.posts) == 1

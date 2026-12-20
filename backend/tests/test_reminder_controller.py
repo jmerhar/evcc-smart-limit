@@ -419,7 +419,16 @@ async def test_a_memory_that_cannot_be_saved_stops_the_send(
 
     fake = night_fake()
     async with fake.client() as client:
-        ctl = controller(fake, client, tmp_path, clock, notifier)
+        # A dry run writes no limit, so the reminder is the first thing to save the memory.
+        ctl = Controller(
+            Evcc(client, "http://evcc.test"),
+            1,
+            Parameters(dry_run=True),
+            tmp_path,
+            clock=lambda: clock[0],
+            reminders=ReminderParameters(zone=ZONE),
+            notify=notifier,
+        )
         monkeypatch.setattr(store, "save", fail)
         with pytest.raises(OSError):
             await ctl.tick()

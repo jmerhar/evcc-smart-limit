@@ -84,11 +84,12 @@ class Parameters:
 class Memory:
     """What the controller remembers between decisions (and restarts).
 
-    ``last_written`` is the limit it last set, and ``pending`` one it is about to set, whose answer
-    from evcc may be lost. A limit in evcc that matches neither means someone changed it, and the
+    ``last_written`` is the limit that is the controller's to change: the one it last set, or the
+    one evcc held when a connection ended. ``pending`` is one it is about to set, whose answer from
+    evcc may be lost. A limit in evcc that matches neither means someone changed it, and the
     controller then stays out of the way (``paused``) until the limit is removed or the vehicle is
-    next connected. The other fields recognise a new connection and keep the vehicle's last known
-    charge level.
+    unplugged (for a limit set while it was unplugged, after its next charge). The other fields
+    recognise a new connection and keep the vehicle's last known charge level.
     """
 
     last_written: float | None = None
@@ -103,6 +104,9 @@ class Memory:
     #: When the vehicle was seen being plugged in; None while it is unplugged, or when it was
     #: already connected when the controller started.
     plugged_in_at: datetime | None = None
+    #: The session energy evcc showed at that plug-in. evcc keeps the last session's energy until
+    #: the vehicle charges, so its drop then starts the new session rather than mark another.
+    plug_in_session_kwh: float | None = None
     #: For a plug-in that answered a reminder still waiting for one, the end of the block it
     #: announced: the urgency lookahead ends there at the latest.
     answered_until: datetime | None = None
@@ -263,41 +267,49 @@ def _close_enough(limit: float, current: float, ratio: float) -> bool:
 
 
 def new_session(lp: Loadpoint, memory: Memory) -> bool:
-    """Whether the vehicle has been away since the last decision, though it is connected now.
+    """Whether the vehicle has been away since the last look, though it was connected at both.
 
-    evcc reports no session identifier, and a quick unplug and replug can fall between two
-    decisions, so a drive (the odometer moved) or a restarted session energy counts as well.
+    evcc reports no session identifier, and a quick unplug and replug can fall between two looks,
+    so a drive (the odometer moved) or a restarted session energy counts as well. A plug-in the
+    last look saw is not one: its first charge restarts the session energy without an unplug.
     """
-    if not lp.connected:
+    if not lp.connected or memory.last_connected is not True:
         return False
+    first_charge = memory.plug_in_session_kwh is not None and same_limit(
+        memory.last_session_kwh, memory.plug_in_session_kwh
+    )
     drove = (
         lp.odometer_km is not None
         and memory.last_odometer_km is not None
         and lp.odometer_km - memory.last_odometer_km > ODOMETER_STEP_KM
     )
     restarted = (
-        lp.session_kwh is not None
+        not first_charge
+        and lp.session_kwh is not None
         and memory.last_session_kwh is not None
         and memory.last_session_kwh - lp.session_kwh > SESSION_ENERGY_STEP_KWH
     )
     return drove or restarted
 
 
-def _session_ended(memory: Memory) -> Memory:
+def _session_ended(memory: Memory, held: float | None) -> Memory:
     """The memory with everything that belongs to one connection forgotten.
 
     A manual override ends with the connection, and the charge level of a vehicle that has been
-    driven (or of another vehicle) no longer applies.
+    driven (or of another vehicle) no longer applies. The limit evcc ``held`` becomes the
+    controller's to change, so a manual limit released here is replaced rather than taken for a
+    change, and a change made afterwards is recognised even before the next decision can be made.
     """
     return replace(
         memory,
-        last_written=None,
+        last_written=held,
         pending=None,
         paused=False,
         last_soc=None,
         last_soc_at=None,
         plugged_in_at=None,
         answered_until=None,
+        plug_in_session_kwh=None,
     )
 
 
@@ -317,13 +329,18 @@ def observe(lp: Loadpoint, memory: Memory, now: datetime) -> Memory:
     """The memory after a look at the charging point, without deciding anything.
 
     Ends what belongs to a connection when the vehicle is unplugged or was away, and keeps the
-    vehicle's charge level, odometer and session energy for the next look. Looking twice at the
-    same state changes nothing the second time, so the controller can look often and decide less
-    often.
+    vehicle's charge level, odometer and session energy for the next looks. A connection ends at
+    the unplug, not at every look while unplugged, so a limit set by hand while the vehicle is
+    away lasts through its next charge. Looking twice at the same state changes nothing the second
+    time, so the controller can look often and decide less often.
     """
     renewed = lp.connected and new_session(lp, memory)
-    if not lp.connected or renewed:
-        memory = _session_ended(memory)
+    unplugged = not lp.connected and memory.last_connected is not False
+    if unplugged or renewed:
+        memory = _session_ended(memory, lp.smart_cost_limit)
+    if not lp.connected:
+        # A charge level from before a drive no longer applies.
+        memory = replace(memory, last_soc=None, last_soc_at=None)
     # Only a plug-in seen happening starts the urgency lookahead. A vehicle found connected at
     # start, or with the memory lost, may have been waiting for longer already.
     if (
@@ -331,7 +348,12 @@ def observe(lp: Loadpoint, memory: Memory, now: datetime) -> Memory:
         and memory.plugged_in_at is None
         and (renewed or memory.last_connected is False)
     ):
-        memory = replace(memory, plugged_in_at=now, answered_until=_answered_until(memory, now))
+        memory = replace(
+            memory,
+            plugged_in_at=now,
+            answered_until=_answered_until(memory, now),
+            plug_in_session_kwh=lp.session_kwh if memory.last_connected is False else None,
+        )
     memory = replace(
         memory,
         last_odometer_km=lp.odometer_km if lp.odometer_km is not None else memory.last_odometer_km,
@@ -378,6 +400,20 @@ def transitions(before: Memory, lp: Loadpoint) -> list[str]:
     return messages
 
 
+def next_mode(lp: Loadpoint, memory: Memory) -> str | None:
+    """The mode the vehicle charges in now, or, while it is unplugged, at the next plug-in.
+
+    While the vehicle is unplugged, evcc applies the charging point's default vehicle, if it has
+    one, with that vehicle's mode, so the mode it shows is the one the next plug-in uses, Off
+    included. Without a default vehicle it shows its default mode, often Off, and applies a
+    vehicle's own mode only once the vehicle is recognised again; then the mode from the last
+    connection counts.
+    """
+    if lp.connected or lp.vehicle or (lp.mode and lp.mode != "off"):
+        return lp.mode or None
+    return memory.last_connected_mode
+
+
 def decide(
     lp: Loadpoint, window: Window, memory: Memory, params: Parameters, now: datetime
 ) -> Decision:
@@ -391,6 +427,9 @@ def decide(
     Below ``urgency_start``, for ``urgency_lookahead`` after a plug-in (and no longer than the
     block of a reminder it answered), the limit instead admits the cheapest coming hours that
     reach :func:`urgent_target`.
+
+    While the vehicle is unplugged, the decision is the one for plugging it in now, in the mode
+    the next plug-in would charge in, so evcc shows the limit a plug-in would get.
     """
     memory = observe(lp, memory, now)
 
@@ -399,10 +438,11 @@ def decide(
 
     if lp.heating:
         return skip("heating devices are not supported")
-    if not lp.connected:
-        return skip("vehicle not connected")
-    if lp.mode != "smart":
-        return skip(f"mode is {lp.mode}, not smart")
+    mode = next_mode(lp, memory)
+    if mode is None:
+        return skip("vehicle not connected, and no plug-in has been seen yet")
+    if mode != "smart":
+        return skip(f"mode is {mode}, not smart")
     if lp.plan_active:
         return skip("a charging plan is active")
 
@@ -411,8 +451,14 @@ def decide(
         # Removing the limit in evcc hands control back: Smart mode without a limit never charges
         # from the grid, which is not something to protect while this tool runs.
         memory = replace(memory, paused=False, last_written=None, pending=None)
+    # A pause ends at the next unplug: for a limit set while unplugged, after the next charge.
+    pause_ends = (
+        "removed or the vehicle unplugged"
+        if lp.connected
+        else "removed, or the vehicle is plugged in and unplugged again"
+    )
     if memory.paused:
-        return skip("limit changed by hand; paused until it is removed or the vehicle unplugged")
+        return skip(f"limit changed by hand; paused until it is {pause_ends}")
     expected = [v for v in (memory.last_written, memory.pending) if v is not None]
     if expected:
         if not any(same_limit(lp.smart_cost_limit, v) for v in expected):
@@ -420,7 +466,7 @@ def decide(
             return Decision(
                 Action.SKIP,
                 f"limit changed by hand (expected {expected[0]}, found "
-                f"{lp.smart_cost_limit}); paused until it is removed or the vehicle unplugged",
+                f"{lp.smart_cost_limit}); paused until it is {pause_ends}",
                 memory,
             )
         # Whichever matched is what evcc holds, including a write whose answer was lost.
@@ -445,7 +491,8 @@ def decide(
         return skip("no prices in the window")
 
     energy = max(0.0, lp.limit_soc - soc) / 100 * capacity
-    since, until = memory.plugged_in_at, memory.answered_until
+    # Unplugged, the lookahead counts from now, as it would from a plug-in now.
+    since, until = (memory.plugged_in_at, memory.answered_until) if lp.connected else (now, None)
     target = (
         None if since is None else urgent_target(soc, lp, window, params, capacity, since, until)
     )

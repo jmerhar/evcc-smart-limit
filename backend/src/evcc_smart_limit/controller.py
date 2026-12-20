@@ -177,10 +177,11 @@ class Controller:
     async def look(self) -> None:
         """Look at the charging point, and decide when one is due or something changed.
 
-        A decision is due every INTERVAL_SECONDS, and straight away when a vehicle is plugged in
-        or the limit in evcc no longer is the one this tool set (a manual change, or its removal
-        handing control back). What the look saw is saved first, a plug-in answering the reminders
-        included, so it counts even when the decision then fails.
+        A decision is due every INTERVAL_SECONDS, and straight away when a vehicle is plugged in or
+        unplugged, when evcc knows an unplugged vehicle's charge level again, or when the limit in
+        evcc no longer is the one this tool set (a manual change, or its removal handing control
+        back). What the look saw is saved first, a plug-in answering the
+        reminders included, so it counts even when the decision then fails.
         """
         now = self._clock()
         before = memory_store.load(self._memory_path, self._loadpoint)
@@ -195,11 +196,15 @@ class Controller:
         if self._reminders and lp.connected:
             memory = self._settle(memory, True, now)
         memory_store.save(self._memory_path, memory, self._loadpoint)
-        plugged_in = lp.connected and before.last_connected is False
+        seen = before.last_connected
+        plugged = seen is not None and lp.connected != seen
+        # evcc forgets the charge level at an unplug and reads it again later.
+        soc_back = not lp.connected and seen is False and before.last_soc is None and lp.soc
         written = memory.last_written if memory.last_written is not None else memory.pending
         # A pause keeps the limit this tool set, so removing the limit in evcc shows here too.
         limit_changed = written is not None and not same_limit(lp.smart_cost_limit, written)
-        if self._next_decision is None or now >= self._next_decision or plugged_in or limit_changed:
+        due = self._next_decision is None or now >= self._next_decision
+        if due or plugged or limit_changed or soc_back:
             if await self.tick():
                 self._next_decision = now + timedelta(seconds=INTERVAL_SECONDS)
             return

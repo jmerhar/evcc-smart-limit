@@ -10,8 +10,9 @@ week, without a charging plan.
 It sets one thing in evcc: a charging point's **price limit** (evcc's *Cheap Grid Charging*, used
 in **Smart** mode). Every 15 minutes it works out how much charging the car needs, looks at the
 past week's prices and evcc's forecast, and sets the limit so the car charges only in the cheapest
-hours of that week. You keep using evcc as before; solar charging, plans and the minimum charge
-level work as usual.
+hours of that week. While the car is away it keeps the limit at what a plug-in now would get, so
+evcc's price chart shows whether, and when, plugging in would charge. You keep using evcc as
+before; solar charging, plans and the minimum charge level work as usual.
 
 Optionally, it also sends you a notification while the car is unplugged when cheap hours are
 coming, so you know when to plug in. See [Plug-in reminders](#plug-in-reminders).
@@ -35,8 +36,8 @@ evcc doesn't know your car's charge level.
 - **Optionally, urgency.** After prices rise, last week's cheap hours keep the limit low for days.
   With [urgency](#urgency) an emptying car stops waiting for them and accepts this week's prices.
 
-It checks evcc every minute, so it also reacts within a minute when a car is plugged in or the
-limit in evcc changes.
+It checks evcc every minute, so it also reacts within a minute when a car is plugged in or
+unplugged, or the limit in evcc changes.
 
 Each decision is one line in the log, for example:
 
@@ -50,9 +51,15 @@ come by instead, for example `cheapest 2.2 h before 2026-12-04T11:02+01:00 to re
 
 ## When it leaves the limit alone
 
-- The charging point isn't in **Smart** mode, a charging plan is active, or no car is plugged in.
+- The charging point isn't in **Smart** mode, or a charging plan is active. While the car is
+  unplugged, this is the mode the next plug-in would charge in.
 - **You changed the price limit yourself** in evcc: it stops touching it until you remove the limit
-  (**Remove limit** in evcc) or unplug the car, and takes over again within a minute.
+  (**Remove limit**, or switching it off) or unplug the car, and takes over again within a minute,
+  or, after an unplug, once evcc has read the car's charge level again. A limit you set while the
+  car is unplugged lasts until the car has been plugged in and unplugged again, so it covers the
+  next charge; reminders wait for it too.
+- The car is unplugged and evcc doesn't know its charge level (see [What evcc
+  needs](#plug-in-reminders)); the last limit then stays in evcc.
 - The car's charge level is unknown. While the car stays plugged in, it keeps using the last
   known one for up to 6 hours.
 - evcc's optimizer controls the charging point, or evcc charges by a planner tariff that isn't
@@ -253,9 +260,9 @@ for. The figures in a message are forecasts, so it says "expected".
 
 ## Day to day
 
-- **To take over yourself**, change the price limit in evcc. The tool leaves it alone until you
-  remove the limit or unplug the car; then it takes over again within a minute. A charging plan or
-  another mode also takes precedence while active.
+- **To take over yourself**, change the price limit in evcc, plugged in or not. The tool leaves it
+  alone until you remove the limit or unplug the car after that charge; then it takes over again
+  within a minute. A charging plan or another mode also takes precedence while active.
 - **To stop it setting a limit at all**, switch the charging point to another mode, set `DRY_RUN:
   "true"`, or stop the container. To stop only the reminders, remove `REMINDERS_URL`. Removing the
   limit is not enough: that hands control back, and it sets a new one within a minute.
@@ -287,7 +294,8 @@ for. The figures in a message are forecasts, so it says "expected".
 | `skip: mode is …, not smart` | Switch the charging point to **Smart**. |
 | `skip: charge level unknown` | evcc doesn't know the car's charge level. |
 | `skip: battery capacity unknown; set CAPACITY_KWH` | Set the capacity in evcc's vehicle settings, or `CAPACITY_KWH`. |
-| `skip: limit changed by hand …; paused …` | You changed the limit. Remove it in evcc (or unplug the car) to hand control back. |
+| `skip: limit changed by hand …; paused …` | You changed the limit. Remove it in evcc (or unplug the car after the charge) to hand control back. |
+| `skip: vehicle not connected, and no plug-in has been seen yet` | Without a default vehicle, evcc shows Off while the car is away; the tool sets a limit again after the first plug-in once it is running. |
 | `skip: evcc charges by a planner tariff …` | evcc's planner tariff isn't the grid price (e.g. a CO₂ tariff), so a price limit would mean something else. Not supported. |
 | `skip: evcc's optimizer controls this charging point` | evcc's optimizer sets the limit itself. |
 | `reminders muted: none answered for N days …` | Not an error. Reminders stopped after going unanswered for `REMINDERS_AUTO_MUTE_DAYS`, and resume when the car is plugged in at your charger. |

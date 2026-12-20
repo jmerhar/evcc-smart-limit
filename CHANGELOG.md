@@ -3,6 +3,16 @@
 Notable changes to evcc-smart-limit. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- While the car is unplugged, the limit is kept at what a plug-in now would get, so evcc shows
+  whether plugging in would charge instead of the last limit of the previous charge. A limit set
+  by hand while the car is unplugged lasts until it has been plugged in and unplugged again, and
+  holds the reminders meanwhile; removing it hands control back within a minute, as does
+  unplugging after a charge (once evcc has read the car's charge level again).
+
 ## 0.5.0 — 2026-12-03
 
 ### Changed
