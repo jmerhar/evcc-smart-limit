@@ -87,7 +87,7 @@ If evcc runs with Docker Compose, add this to the same compose file:
 ```yaml
 services:
   evcc-smart-limit:
-    image: ghcr.io/jmerhar/evcc-smart-limit:0.5
+    image: ghcr.io/jmerhar/evcc-smart-limit:0.6
     restart: unless-stopped
     environment:
       EVCC_URL: http://evcc:7070   # evcc's service name and port
@@ -275,7 +275,7 @@ for. The figures in a message are forecasts, so it says "expected".
 ## Updating and removing
 
 - **Update:** `docker compose pull evcc-smart-limit && docker compose up -d evcc-smart-limit`.
-  The `0.5` tag follows fixes; a new feature release (0.6) needs the tag changed. Read the
+  The `0.6` tag follows fixes; a new feature release (0.7) needs the tag changed. Read the
   [changelog](CHANGELOG.md) before changing it: a feature release can change what the tool does.
 - **Remove:** `docker compose rm -sf evcc-smart-limit`, then delete the service from the compose
   file and `docker volume rm` its volume. The last limit it set stays in evcc: remove it in the

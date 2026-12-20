@@ -19,7 +19,7 @@ LIMIT_DECIMALS = 5
 #: Volts per phase, for estimating the charging power from the charging point's current.
 PHASE_VOLTS = 230.0
 
-#: A drive of more than this many kilometres between two decisions means the vehicle was away.
+#: A drive of more than this many kilometres between two looks means the vehicle was away.
 ODOMETER_STEP_KM = 0.5
 
 #: A drop of more than this in the energy charged in the session means a new session began.
@@ -94,6 +94,9 @@ class Memory:
 
     last_written: float | None = None
     pending: float | None = None
+    #: Whether ``last_written`` is known to be what evcc holds, None (no limit) included, so that
+    #: any other limit there is a change by hand.
+    limit_known: bool = False
     paused: bool = False
     last_soc: float | None = None
     last_soc_at: datetime | None = None
@@ -303,6 +306,7 @@ def _session_ended(memory: Memory, held: float | None) -> Memory:
     return replace(
         memory,
         last_written=held,
+        limit_known=True,
         pending=None,
         paused=False,
         last_soc=None,
@@ -352,7 +356,7 @@ def observe(lp: Loadpoint, memory: Memory, now: datetime) -> Memory:
             memory,
             plugged_in_at=now,
             answered_until=_answered_until(memory, now),
-            plug_in_session_kwh=lp.session_kwh if memory.last_connected is False else None,
+            plug_in_session_kwh=lp.session_kwh,
         )
     memory = replace(
         memory,
@@ -446,11 +450,14 @@ def decide(
     if lp.plan_active:
         return skip("a charging plan is active")
 
-    removed = lp.smart_cost_limit is None
-    if removed and (memory.paused or memory.last_written is not None or memory.pending is not None):
+    current = lp.smart_cost_limit
+    if current is None and (
+        memory.paused or memory.last_written is not None or memory.pending is not None
+    ):
         # Removing the limit in evcc hands control back: Smart mode without a limit never charges
-        # from the grid, which is not something to protect while this tool runs.
-        memory = replace(memory, paused=False, last_written=None, pending=None)
+        # from the grid, which is not something to protect while this tool runs. evcc holding no
+        # limit is then known, so a limit set afterwards is recognised as set by hand.
+        memory = replace(memory, paused=False, last_written=None, pending=None, limit_known=True)
     # A pause ends at the next unplug: for a limit set while unplugged, after the next charge.
     pause_ends = (
         "removed or the vehicle unplugged"
@@ -459,18 +466,21 @@ def decide(
     )
     if memory.paused:
         return skip(f"limit changed by hand; paused until it is {pause_ends}")
-    expected = [v for v in (memory.last_written, memory.pending) if v is not None]
-    if expected:
-        if not any(same_limit(lp.smart_cost_limit, v) for v in expected):
-            memory = replace(memory, paused=True, pending=None)
-            return Decision(
-                Action.SKIP,
-                f"limit changed by hand (expected {expected[0]}, found "
-                f"{lp.smart_cost_limit}); paused until it is {pause_ends}",
-                memory,
-            )
+    expected = [memory.pending] if memory.pending is not None else []
+    if memory.limit_known or memory.last_written is not None:
+        expected.append(memory.last_written)
+    if any(same_limit(current, v) for v in expected):
         # Whichever matched is what evcc holds, including a write whose answer was lost.
-        memory = replace(memory, last_written=lp.smart_cost_limit, pending=None)
+        memory = replace(memory, last_written=current, pending=None, limit_known=True)
+    elif expected and not params.dry_run:
+        # A dry run changes nothing in evcc, so it has no limit of its own to defend.
+        memory = replace(memory, paused=True, pending=None)
+        return Decision(
+            Action.SKIP,
+            f"limit changed by hand (expected {_format_limit(expected[-1])}, found "
+            f"{_format_limit(current)}); paused until it is {pause_ends}",
+            memory,
+        )
 
     soc = lp.soc
     if (
@@ -528,6 +538,6 @@ def decide(
     if current is not None and _close_enough(limit, current, params.min_change_ratio):
         # The limit in evcc stands in for the one this would write, so treat it as written.
         if not params.dry_run:
-            memory = replace(memory, last_written=current)
+            memory = replace(memory, last_written=current, limit_known=True)
         return Decision(Action.KEEP, "current limit is close enough", memory, **common)
     return Decision(Action.WRITE, "new limit", memory, **common)

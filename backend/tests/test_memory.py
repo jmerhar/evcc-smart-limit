@@ -26,6 +26,8 @@ def test_round_trip(tmp_path: Path) -> None:
         last_connected=False,
         plugged_in_at=NOW,
         answered_until=NOW,
+        plug_in_session_kwh=12.5,
+        limit_known=True,
         last_mode="now",
         last_charging=True,
         last_seen_limit=0.31,

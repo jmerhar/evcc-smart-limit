@@ -138,6 +138,7 @@ def load(path: Path, loadpoint: int) -> Memory:
         return Memory(
             last_written=_number(data, "last_written"),
             pending=_number(data, "pending"),
+            limit_known=data.get("limit_known") is True,
             paused=data.get("paused") is True,
             last_soc=_number(data, "last_soc"),
             last_soc_at=_time(data, "last_soc_at"),
@@ -165,6 +166,7 @@ def save(path: Path, memory: Memory, loadpoint: int) -> None:
         "loadpoint": loadpoint,
         "last_written": memory.last_written,
         "pending": memory.pending,
+        "limit_known": memory.limit_known,
         "paused": memory.paused,
         "last_soc": memory.last_soc,
         "last_soc_at": memory.last_soc_at.isoformat() if memory.last_soc_at else None,

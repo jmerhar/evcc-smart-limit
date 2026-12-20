@@ -232,11 +232,11 @@ def plan_reminder(
     """Whether to announce a block of cheap hours now, wait for its reminder time, or let it go.
 
     The car is treated as connected in the mode the next plug-in would charge in (see
-    :func:`_mode`), which must be Smart. The decision then gives the limit, and every slot at or
-    below it is a slot the car would charge in. One reminder is outstanding at a time: none is
-    sent until the last one has been answered by a plug-in or has passed. Blocks are handled in
-    start order, so a later block waits for an earlier one. When the day's reminders are used up,
-    the block is dropped rather than sent late.
+    :func:`.decide.next_mode`), which must be Smart. The decision then gives the limit, and every
+    slot at or below it is a slot the car would charge in. One reminder is outstanding at a time:
+    none is sent until the last one has been answered by a plug-in or has passed. Blocks are
+    handled in start order, so a later block waits for an earlier one. When the day's reminders are
+    used up, the block is dropped rather than sent late.
     """
     mode = next_mode(lp, memory)
     if mode is None:

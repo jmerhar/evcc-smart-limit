@@ -244,6 +244,56 @@ def test_a_drive_seen_at_a_plug_in_is_not_another_session() -> None:
     assert plugged.paused
 
 
+def test_a_limit_set_after_removing_one_while_the_level_is_unknown_is_kept() -> None:
+    # A memory that holds the tool's limit without knowing that is all of evcc's state, as a memory
+    # file from an earlier version does.
+    held = Memory(last_connected=False, last_written=0.3)
+    removed = decide(loadpoint(**AWAY, soc=None, smart_cost_limit=None), WINDOW, held, PARAMS, NOW)
+    assert removed.memory.limit_known and removed.memory.last_written is None
+    set_again = decide(
+        loadpoint(**AWAY, soc=45, smart_cost_limit=0.245), WINDOW, removed.memory, PARAMS, NOW
+    )
+    assert set_again.action is Action.SKIP and set_again.memory.paused
+
+
+def test_a_limit_set_after_a_start_with_none_in_evcc_is_kept() -> None:
+    started = decide(
+        loadpoint(**AWAY, soc=None, smart_cost_limit=None), WINDOW, Memory(), PARAMS, NOW
+    )
+    set_later = decide(
+        loadpoint(**AWAY, soc=45, smart_cost_limit=0.245), WINDOW, started.memory, PARAMS, NOW
+    )
+    assert set_later.memory.paused
+
+
+def test_a_dry_run_creates_no_pause() -> None:
+    held = Memory(last_connected=False, last_written=0.3, limit_known=True)
+    params = replace(PARAMS, dry_run=True)
+    decision = decide(loadpoint(**AWAY, smart_cost_limit=0.5), WINDOW, held, params, NOW)
+    assert not decision.memory.paused
+    assert decision.action is Action.WRITE
+
+
+def test_the_first_charge_after_a_plug_in_seen_by_a_drive_keeps_a_pause() -> None:
+    # The odometer marks a new session (the plug-in fell between two looks), then a limit is set by
+    # hand, then the first charge restarts the session energy.
+    before = Memory(last_connected=True, last_odometer_km=1000, last_session_kwh=5.0)
+    renewed = observe(
+        loadpoint(smart_cost_limit=0.3, odometer_km=1040, session_kwh=5.0), before, NOW
+    )
+    assert renewed.plug_in_session_kwh == 5.0
+    paused = replace(renewed, paused=True)
+    charging = observe(
+        loadpoint(smart_cost_limit=0.5, odometer_km=1040, session_kwh=0.0), paused, NOW
+    )
+    assert charging.paused
+
+
+def test_an_unplug_forgets_the_plug_in_session_energy() -> None:
+    plugged = Memory(last_connected=True, plug_in_session_kwh=5.0)
+    assert observe(loadpoint(**AWAY), plugged, NOW).plug_in_session_kwh is None
+
+
 def test_removing_a_manual_limit_while_unplugged_hands_control_back() -> None:
     paused = Memory(last_connected=False, last_written=0.3, paused=True)
     decision = decide(loadpoint(**AWAY, smart_cost_limit=None), WINDOW, paused, PARAMS, NOW)

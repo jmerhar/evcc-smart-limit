@@ -180,8 +180,8 @@ class Controller:
         A decision is due every INTERVAL_SECONDS, and straight away when a vehicle is plugged in or
         unplugged, when evcc knows an unplugged vehicle's charge level again, or when the limit in
         evcc no longer is the one this tool set (a manual change, or its removal handing control
-        back). What the look saw is saved first, a plug-in answering the
-        reminders included, so it counts even when the decision then fails.
+        back). What the look saw is saved first, a plug-in answering the reminders included, so it
+        counts even when the decision then fails.
         """
         now = self._clock()
         before = memory_store.load(self._memory_path, self._loadpoint)
@@ -201,8 +201,19 @@ class Controller:
         # evcc forgets the charge level at an unplug and reads it again later.
         soc_back = not lp.connected and seen is False and before.last_soc is None and lp.soc
         written = memory.last_written if memory.last_written is not None else memory.pending
-        # A pause keeps the limit this tool set, so removing the limit in evcc shows here too.
-        limit_changed = written is not None and not same_limit(lp.smart_cost_limit, written)
+        if memory.paused:
+            # Only removing the limit ends a pause, so only that needs a decision now.
+            limit_changed = lp.smart_cost_limit is None
+        else:
+            # Any other limit than the one this tool holds was set by hand, or removed.
+            tracked = memory.limit_known or written is not None
+            limit_changed = tracked and not same_limit(lp.smart_cost_limit, written)
+            # A write evcc doesn't hold yet (its request failed) is tried again at once.
+            if memory.pending is not None and not same_limit(lp.smart_cost_limit, memory.pending):
+                limit_changed = True
+        if self._params.dry_run:
+            # A dry run writes nothing, so evcc's limit differing from its own is no news.
+            limit_changed = False
         due = self._next_decision is None or now >= self._next_decision
         if due or plugged or limit_changed or soc_back:
             if await self.tick():
@@ -256,7 +267,8 @@ class Controller:
                 reason="evcc's optimizer controls this charging point",
                 memory=replace(decision.memory, pending=None),
             )
-        return replace(decision, memory=replace(pending, last_written=decision.limit, pending=None))
+        written = replace(pending, last_written=decision.limit, pending=None, limit_known=True)
+        return replace(decision, memory=written)
 
     def _settle(self, memory: Memory, connected: bool, now: datetime) -> Memory:
         """Settle the reminders answered or missed, logging when the auto-mute starts or lifts.

@@ -433,3 +433,66 @@ async def test_look_decides_when_evcc_knows_the_charge_level_again(
         fake.loadpoints[0]["vehicleSoc"] = 45
         await ctl.look()
     assert len(fake.posts) == 1
+
+
+async def test_a_pause_while_unplugged_does_not_decide_every_minute(
+    fake: FakeEvcc, tmp_path: Path
+) -> None:
+    beats: list = []
+    fake.loadpoints[0].update(connected=False, vehicleName="db:1")
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats)
+        await ctl.look()
+        fake.loadpoints[0]["smartCostLimit"] = 0.5
+        await ctl.look()  # paused
+        history = sum(r.url.path == "/api/history/tariffs" for r in fake.requests)
+        for _ in range(5):
+            await ctl.look()
+    assert sum(r.url.path == "/api/history/tariffs" for r in fake.requests) == history
+
+
+async def test_a_known_charge_level_does_not_decide_every_minute(
+    fake: FakeEvcc, tmp_path: Path
+) -> None:
+    beats: list = []
+    fake.loadpoints[0].update(connected=False, vehicleName="db:1")
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats)
+        await ctl.look()
+        history = sum(r.url.path == "/api/history/tariffs" for r in fake.requests)
+        for _ in range(5):
+            await ctl.look()
+    assert sum(r.url.path == "/api/history/tariffs" for r in fake.requests) == history
+
+
+async def test_a_failed_write_at_the_unplug_is_retried_at_the_next_look(
+    fake: FakeEvcc, tmp_path: Path
+) -> None:
+    beats: list = []
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats)
+        await ctl.look()
+        fake.loadpoints[0]["smartCostLimit"] = 0.5  # set by hand during the charge
+        await ctl.look()
+        fake.loadpoints[0].update(connected=False, vehicleName="db:1")
+        fake.fail["/api/loadpoints"] = 500
+        await ctl.look()  # the unplug: the write fails
+        del fake.fail["/api/loadpoints"]
+        await ctl.look()
+    assert fake.loadpoints[0]["smartCostLimit"] == 0.3
+
+
+async def test_a_dry_run_does_not_decide_every_minute_on_a_limit_set_by_hand(
+    fake: FakeEvcc, tmp_path: Path
+) -> None:
+    beats: list = []
+    fake.loadpoints[0].update(connected=False, vehicleName="db:1")
+    async with fake.client() as client:
+        ctl = controller(fake, client, tmp_path, beats, dry_run=True)
+        await ctl.look()
+        fake.loadpoints[0]["smartCostLimit"] = 0.5
+        history = sum(r.url.path == "/api/history/tariffs" for r in fake.requests)
+        for _ in range(5):
+            await ctl.look()
+    assert sum(r.url.path == "/api/history/tariffs" for r in fake.requests) == history
+    assert fake.posts == []
